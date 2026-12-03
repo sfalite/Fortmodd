@@ -1,4 +1,4 @@
-# "Fortmodd": a moddio game
+# "Fortmodd": a modd.io game
 
 This folder is a multiplayer game on modd.io. Its creator asks you for changes in plain words.
 `llms.txt` in this folder is the whole SDK in one file: read it before writing code.
@@ -17,5 +17,5 @@ npm packages: add one with `npx moddio add <name>[@version]` (`npx moddio remove
 one only when it saves real work, and prefer small, well-known packages. The sim must stay
 deterministic with them (no randomness, time or timers inside): `npx moddio test` checks.
 Check your work with `npx moddio test` and keep going until it passes. To see the game as
-players do, run `npx moddio play` (headless Chromium, scripted input; llms.txt, Testing) and Read
+players do, run `npx moddio play` (headless Chromium, scripted input; llms.txt, Testing) and read
 the screenshots it prints. Don't edit anything outside this folder, and never touch node_modules.

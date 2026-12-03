@@ -1,21 +1,24 @@
-# Fortmodd: preparar Rapier 2D local (v10)
+# Fortmodd: compactar Rapier 2D para importar no modd.io (v11)
 
-Esta versão corrige a falha do instalador `ConvertFrom-Json: não é possível processar o argumento porque o valor do argumento "name" não é válido`.
+Esta versão resolve o problema de o modd.io demorar ou não importar a pasta chamada `dist` da cópia local do Rapier.
 
-## Como executar
+## Preparar os arquivos
 
-1. Extraia o ZIP v10 em uma pasta limpa.
+1. Extraia o ZIP em uma pasta local.
 2. Execute `Install-Rapier-Local.cmd` no Windows 10/11 com internet.
-3. O instalador baixa a versão fixa `@dimforge/rapier2d-deterministic-compat@0.20.0`, verifica o SHA-512 oficial e confere `dist/rapier.mjs`, `dist/rapier.cjs`, `dist/rapier_wasm2d_bg.wasm` e os metadados da versão.
-4. Os arquivos são copiados para `vendor/rapier2d-deterministic-compat`; `sim.ts` passa a importar a cópia local, e os manifests em `npm/` deixam de listar Rapier como dependência.
-5. Envie a pasta `vendor/` e os arquivos atualizados ao seu repositório.
+3. Se a pasta `vendor/rapier2d-deterministic-compat/dist` já existir, o instalador reaproveita esses arquivos localmente. Caso contrário, baixa o pacote oficial `@dimforge/rapier2d-deterministic-compat@0.20.0` e verifica o SHA-512 antes de usar.
+4. O instalador copia para `vendor/rapier2d-deterministic-compat/runtime` somente os arquivos JavaScript/MJS, WebAssembly e declarações TypeScript necessários; remove mapas de origem (`.map`) e o build CommonJS duplicado (`rapier.cjs`).
+5. Depois que o runtime for verificado, o instalador remove `vendor/rapier2d-deterministic-compat/dist`, ajusta `package.json`, atualiza `.gitignore` para `/dist/` e mantém `sim.ts` apontando para o pacote local.
+6. Envie o conteúdo atualizado da pasta `Fortmodd` para o seu repositório e reimporte no modd.io.
 
-O instalador foi alterado para **não chamar `ConvertFrom-Json` nem `ConvertTo-Json`**: ele valida a identidade do pacote com verificações de texto e arquivos conhecidos e escreve manifests simples sem dependências. Isso contorna o erro de análise JSON visto no ambiente PowerShell anterior.
+## Por que muda
 
-A primeira execução ainda precisa de internet para obter o arquivo oficial. Depois dela, o Rapier fica dentro do repositório e não precisa de CDN durante a partida. O ambiente modd.io ainda precisa compilar o código do jogo; execute `npx moddio@latest test` antes de publicar.
+A regra `dist/` no `.gitignore` podia atingir diretórios com esse nome em qualquer nível. A regra `/dist/` exclui apenas o `dist` da raiz, não pastas internas. Além disso, o runtime local passa a usar o nome `runtime`, sem source maps nem o bundle CommonJS duplicado.
 
-`predict: 'world'` permanece inalterado pelo instalador.
+O arquivo WebAssembly continua presente localmente; ele não pode ser removido porque faz parte da física. Depois que a pasta `runtime` estiver no repositório, o jogo não precisa baixar Rapier de uma CDN durante a partida.
 
-## Limites de verificação
+`predict: 'world'` permanece inalterado. O instalador não altera a lógica do jogo.
 
-O ZIP foi inspecionado e os arquivos do script foram verificados estaticamente neste ambiente. O instalador não foi executado em Windows, então a instalação completa e o build do modd.io ainda precisam de confirmação no computador onde você executar o script.
+## Verificação
+
+O ZIP foi verificado quanto à estrutura, arquivos de configuração e integridade do arquivo. Este ambiente não executa Windows PowerShell nem o SDK completo do modd.io; execute `npx moddio@latest test` no projeto preparado antes de publicar.

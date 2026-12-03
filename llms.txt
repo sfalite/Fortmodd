@@ -655,3 +655,78 @@ at those seconds; one is taken at the end. It writes .moddio/play/<run>/: p1-<la
 errors, and anything the game tried to reach outside its files and room (refused, as on modd.io).
 
     npx moddio play --players 2 --seconds 8 --shots 3 --script '[[{"down":"d"},{"wait":2000},{"up":"d"},{"click":[480,300]}],[]]'
+
+# modd.io platform: publishing and playing
+
+Site: https://www.modd.io
+
+## Commands
+
+    npx moddio@latest create my-game --template arena   # arena, soccer, legacy or marble; with AGENTS.md
+    cd my-game && npm install          # Node 22 or later
+    npx moddio login --site https://www.modd.io   # opens https://www.modd.io/cli/login to approve this computer
+    npx moddio dev                     # the room on your machine, two browser windows as two players
+    npx moddio test                    # bots, replays, and the sim in three JS engines
+    npx moddio engines                 # once: installs the other two engines (JavaScriptCore, SpiderMonkey)
+    npx moddio publish                 # build, check, test, upload, and print the play URL
+    npx moddio publish --public        # the same, and make the game playable by anyone with the link
+
+moddio.json may name the game: "game": "<slug or id>". Without it, publish creates a new game.
+
+## What publish checks
+
+- sim.js may import only @moddio/sim; server.js only @moddio/sim and @moddio/server. Bundle the rest.
+- Neither may use require, eval, Function(), import() or import.meta.
+- server.js runs in the room's process, so it also may not use process, fetch, XMLHttpRequest,
+  WebSocket, EventSource, importScripts, document, window, navigator, location or storage.
+- In sim.js those names, and Math.random, Date, performance, timers, Intl, crypto, WeakRef,
+  FinalizationRegistry, SharedArrayBuffer, Atomics, toLocaleString and localeCompare, are warnings:
+  the sim realm removes them, so code that reaches them throws. Fix the warnings in your own code.
+- Limits: 2000 files, 100 MB a file, 100 MB of code in sim.js plus 100 MB of inlined binary data (wasm as base64), 100 MB for server.js, 1024 MB in all.
+- moddio.json: products (the shop: id, name, price 1 to 1,000,000 tokens, at most 500), name (at most 30 characters), playersPerRoom 1-256, tickRate 1-120.
+- Then an automatic review decides: publish, hold (you can re-review it), or reject.
+- Deploying a version restarts the rooms on older versions: their players are disconnected and
+  join a room on the new version. Keep what players must not lose in saves (room.save) as it happens.
+
+## Where the game runs
+
+- client/ is served at the root of the game's own origin; assets/ at /assets/; sim.js at /sim.js.
+  server.js is never sent to browsers.
+- The page is in <iframe sandbox="allow-scripts allow-pointer-lock"> with an opaque origin. No cookies,
+  localStorage or IndexedDB shared with modd.io, no popups, no navigating the page, no forms. Pointer lock
+  (requestPointerLock, for mouse look) works.
+- Content-Security-Policy: scripts only from the game origin (no eval, no inline scripts; WebAssembly
+  is allowed), network only to the game origin and the room host, images, sound and fonts only from
+  the game origin (and data:/blob:). Put every file in the bundle; load nothing from other sites.
+- The page gives the game a room ticket by postMessage. @moddio/client does this for you.
+- Players are identified by a per-game id ("p_..."), with their modd.io username and avatar.
+
+## What the platform does for the game
+
+- Text: ctx.out({ text: 'ask', prompt }) shows modd.io's text box. Emails, phone numbers and links
+  are refused. The answer arrives as a server event { type: 'text', player, requestId, text }.
+- Saves: only server hooks read and write them (room.save), at most 64 KB a player.
+- Shop: moddio.json "products" are sold for tokens with buy(id) from @moddio/client/browser (or
+  ctx.out({ offer: id, player })). modd.io's purchase dialog shows the published name and price; the
+  item arrives as a server event { type: 'purchased', player, product, purchase, price }, which the
+  sim answers on that frame with ctx.out({ purchase, accept: true }) or
+  ctx.out({ purchase, accept: false, reason }). The player pays only for an accept; a decline or no
+  answer gives the tokens back. room.shop.purchases(player) lists what a player bought and the game
+  took. The creator gets 90% of each sale, paid 7 days later.
+- Invites: when a friend a player invited through this game makes an account and plays a while,
+  the sim gets a server event { type: 'invited', player, friend } in the inviter's room (player is
+  the inviter): a moment to give them an in-game thank-you. Nothing to answer.
+- Chat is modd.io's, beside the game. onChat(fn) from @moddio/client/browser calls fn({ id, player, name, text })
+  for each new message (already filtered; players this player muted are left out): use it for speech bubbles
+  over the sender's entity (player is the same "p_..." id the sim uses). It arrives in each browser, not
+  through the sim, so it's for display only, never game rules.
+
+## Who can play
+
+- New games are playable by link, up to 200 players a day.
+- A game is listed on modd.io once a version passes review and the creator's account is at least
+  7 days old with a verified email.
+
+## HTTP API used by the CLI
+
+See https://www.modd.io/docs/api. All calls send "Authorization: Bearer <token from moddio login>".
