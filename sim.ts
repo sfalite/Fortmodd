@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier2d-deterministic-compat';
+import RAPIER from './vendor/rapier2d-deterministic-compat';
 import { defineSim } from '@moddio/sim';
 import { bodyFingerprint, rapier, renderBodies } from '@moddio/sim/rapier';
 

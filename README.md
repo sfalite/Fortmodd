@@ -28,9 +28,9 @@ This is still a playable foundation rather than a full Fortnite feature set: the
 - **R** — reload
 - **1 / 2 / 3** — select an occupied weapon slot
 
-## Physics dependency
+## Rapier: local copy setup (installer v10)
 
-The simulation imports `@dimforge/rapier2d-deterministic-compat` and the modd.io Rapier adapter. Its pinned version is declared under `npm/package.json` and `npm/package-lock.json`. During the modd.io build, the SDK installs missing `npm/node_modules` from these manifests and bundles the result into the game. There is no separate CDN request for the physics library during a match. The build environment needs package-registry access if the dependency has not already been installed.
+This ZIP contains an updated `Install-Rapier-Local.cmd` and `scripts/Install-RapierLocal.ps1`. It avoids `ConvertFrom-Json`/`ConvertTo-Json`, verifies the official tarball SHA-512, checks the package identity and required files without JSON parsing, copies Rapier into `vendor/rapier2d-deterministic-compat`, rewrites `sim.ts` to import the local folder, and clears Rapier from the dedicated `npm/` dependency manifests. The Rapier tarball is downloaded once by the installer and is not pre-embedded in this ZIP. After setup, the game does not fetch Rapier from a runtime CDN. See `LOCAL_RAPIER_SETUP.md`.
 
 ## Project structure
 
@@ -41,6 +41,9 @@ Fortmodd/
   package.json
   npm/package.json
   npm/package-lock.json
+  scripts/Install-RapierLocal.ps1
+  Install-Rapier-Local.cmd
+  LOCAL_RAPIER_SETUP.md
   client/
     index.html
     main.ts
@@ -78,7 +81,7 @@ Publishing is not performed by this archive. The game still needs to be imported
 3. Import or connect that repository in modd.io.
 4. Test with one or two human players to check for Starta and Bothan, and three or more humans to verify that both bots are removed. Use the refresh button in the server menu to reload the current Fortmodd room list. If your modd.io game already has a slug, set the optional `"game"` field in `moddio.json` to that exact slug before publishing.
 
-The archive intentionally omits `node_modules`, generated build output, and login tokens. The Rapier package is pinned in the project dependency manifests and bundled by the SDK build, rather than loaded from a runtime CDN.
+The archive intentionally omits `node_modules`, generated build output, and login tokens. This helper ZIP does not contain the full Rapier library until you run `Install-Rapier-Local.cmd`; afterwards, include `vendor/rapier2d-deterministic-compat` when you upload the project. The v9 installer includes diagnostics for the missing-entrypoint error reported in the previous version.
 
 ## Bots
 
