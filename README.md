@@ -7,10 +7,11 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 - A larger 4,800 × 3,600 top-down map with villages, warehouses, towers, ruins, a farm, lakes, crates, roads, grass zones, trees, bushes, rocks, and 74 randomized chests.
 - A main menu that lists Fortmodd rooms in modd.io's available regions (North America, South America, Europe, and Asia), with quick-join, join-region, create-region-server, refresh, and in-game server switching.
 - A waiting screen displays **WAITING FOR PLAYERS...**. Two named bots, **Starta** and **Bothan**, join rooms with one or two human players and are removed when three or more human players are connected.
-- Multiplayer movement and mouse aiming through modd.io's deterministic simulation. The character and weapon now point toward the mouse.
-- Pistol, assault rifle, shotgun, projectiles, damage, eliminations, and five-second respawns for continuous multiplayer testing.
+- Multiplayer movement and mouse aiming through modd.io's deterministic simulation. The character and weapon point toward the mouse, and `predict: 'world'` remains enabled so local shots and hits feel immediate.
+- Seven weapons: pistol, assault rifle, shotgun, SMG, sniper rifle, burst rifle, and heavy pistol, each with its own magazine, damage, firing interval, projectile speed, spread, and reload time.
+- Starta and Bothan attack any nearby living opponent, including each other, so they do not automatically team up against humans.
 - Health and shield, medkits, ammo, wood, a shrinking storm, and wooden-wall building.
-- Chest rewards are applied immediately when a chest opens whenever the player can use the item. Ground loot is picked up immediately on pressing **E**, with no pickup cooldown.
+- Chest rewards are resolved immediately on the same interaction tick. Pressing **E** picks the closest chest or ground item in range before movement is applied, with no pickup cooldown or delayed bot interaction.
 - A distinct color per player for the current round. The color remains the same after death/respawn and is reassigned only when the next round begins.
 - Six-minute rounds followed by a ten-second intermission. Players keep respawning within a round; each new round resets the map, equipment, stats, and player colors.
 - Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.
@@ -74,4 +75,4 @@ The archive intentionally omits `node_modules`, generated build output, and logi
 
 ## Bots
 
-The simulation automatically maintains two named bot opponents (Starta and Bothan) when one or two human players are connected, and removes both when 3 or more human players are connected. Starta and Bothan move toward chests and loot, collect items, aim at human opponents, fire their weapons, and respawn using the same match rules as human players. Rifle fire has a 100 ms interval, pistol 250 ms, and shotgun 600 ms. The SDK predicts the deterministic world locally so shots and hits appear immediately for the shooter. Bot entities live in the deterministic simulation state and are removed when the room has no human players. Shooting responsiveness uses whole-world prediction plus shorter weapon cooldowns.
+The simulation automatically maintains two named bot opponents (Starta and Bothan) when one or two human players are connected, and removes both when 3 or more human players are connected. Starta and Bothan move toward chests and loot, collect items, choose the nearest living opponent regardless of whether that opponent is human or bot, fire their weapons, and respawn using the same match rules as human players. Rifle fire has a 100 ms interval, pistol 250 ms, shotgun 600 ms, and the new SMG, sniper, burst rifle, and heavy pistol have separate tunable firing rates. The SDK predicts the deterministic world locally so shots and hits appear immediately for the shooter. Bot entities live in the deterministic simulation state and are removed when the room has no human players. Shooting responsiveness uses whole-world prediction (`predict: 'world'`) plus weapon-specific firing intervals. This version deliberately leaves that prediction setting unchanged.

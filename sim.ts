@@ -16,17 +16,22 @@ const BOT_DEFINITIONS = [
 ] as const;
 
 const WEAPONS = {
-  // Cooldowns are ticks at 20 Hz: pistol 250 ms, rifle 100 ms, shotgun 600 ms.
-  pistol:  { label: 'Pistol',  magazine: 12, damage: 18, cooldown: 5,  speed: 24, pellets: 1, spread: 0.035, reload: 28 },
-  rifle:   { label: 'Rifle',   magazine: 30, damage: 12, cooldown: 2,  speed: 27, pellets: 1, spread: 0.045, reload: 38 },
-  shotgun: { label: 'Shotgun', magazine: 5,  damage: 9,  cooldown: 12, speed: 20, pellets: 6, spread: 0.25,  reload: 42 },
+  // Cooldowns are ticks at 20 Hz. The weapon is created and simulated in the deterministic world.
+  pistol:      { label: 'Pistol',       magazine: 12, damage: 18, cooldown: 5,  speed: 24, pellets: 1, spread: 0.035, reload: 28 },
+  rifle:       { label: 'Assault Rifle',magazine: 30, damage: 12, cooldown: 2,  speed: 27, pellets: 1, spread: 0.045, reload: 38 },
+  shotgun:     { label: 'Shotgun',      magazine: 5,  damage: 9,  cooldown: 12, speed: 20, pellets: 6, spread: 0.25,  reload: 42 },
+  smg:         { label: 'SMG',          magazine: 32, damage: 8,  cooldown: 1,  speed: 25, pellets: 1, spread: 0.105, reload: 34 },
+  sniper:      { label: 'Sniper Rifle', magazine: 5,  damage: 70, cooldown: 16, speed: 39, pellets: 1, spread: 0.006, reload: 50 },
+  burst:       { label: 'Burst Rifle',  magazine: 24, damage: 10, cooldown: 4,  speed: 29, pellets: 3, spread: 0.09,  reload: 36 },
+  heavy_pistol:{ label: 'Heavy Pistol', magazine: 8,  damage: 32, cooldown: 8,  speed: 32, pellets: 1, spread: 0.018, reload: 34 },
 } as const;
 
 type WeaponType = keyof typeof WEAPONS;
+const WEAPON_TYPES = Object.keys(WEAPONS) as WeaponType[];
 type WeaponStack = { type: WeaponType; ammo: number; reserve: number };
 type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
-type Loot = { id: string; x: number; y: number; type: 'rifle' | 'shotgun' | 'shield' | 'medkit' | 'wood' | 'ammo'; amount: number };
+type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'medkit' | 'wood' | 'ammo'; amount: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type Player = {
@@ -301,7 +306,8 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
     for (const otherId of ids) {
       if (otherId === id) continue;
       const other = state.players[otherId];
-      if (other.deadFrames > 0 || other.isBot) continue;
+      // Bots are opponents too: Starta and Bothan can target each other instead of teaming.
+      if (other.deadFrames > 0) continue;
       const d = distanceSquared(bot.x, bot.y, other.x, other.y);
       if (d < targetDistance) {
         targetDistance = d;
@@ -375,10 +381,10 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
     const dy = targetY - bot.y;
     const distance = Math.max(1, Math.sqrt(dx * dx + dy * dy));
     bot.aim = Math.atan2(dy, dx);
-    const interactDistance = targetKind === 'chest' ? 48 : targetKind === 'loot' ? 42 : 0;
+    const interactDistance = targetKind === 'chest' ? 62 : targetKind === 'loot' ? 62 : 0;
     if (targetKind !== 'center' && distance <= interactDistance) {
-      // A one-frame pulse keeps bots able to interact with successive items.
-      bot.pickup = (ctx.frame + index) % 8 === 0;
+      // No bot-side interaction cooldown: interact as soon as an item/chest is in range.
+      bot.pickup = true;
       bot.moveX = 0;
       bot.moveY = 0;
     } else {
@@ -433,28 +439,37 @@ function spawnLoot(state: FortmoddState, x: number, y: number, type: Loot['type'
   state.loot.push({ id: makeId(state, 'loot'), x, y, type, amount });
 }
 
+function isWeaponType(type: Loot['type']): type is WeaponType {
+  return WEAPON_TYPES.includes(type as WeaponType);
+}
+
+function startingWeaponAmmo(type: WeaponType): { ammo: number; reserve: number } {
+  const magazine = WEAPONS[type].magazine;
+  const ammo = type === 'sniper' ? 1 : type === 'shotgun' ? 4 : Math.ceil(magazine * 0.75);
+  return { ammo, reserve: magazine * (type === 'sniper' ? 4 : 2) };
+}
+
 function equipLoot(player: Player, loot: Loot): boolean {
-  if (loot.type === 'rifle' || loot.type === 'shotgun') {
-    const type: WeaponType = loot.type;
+  if (isWeaponType(loot.type)) {
+    const type = loot.type;
     const existingIndex = player.weapons.findIndex((weapon) => weapon?.type === type);
     if (existingIndex >= 0) {
       const existing = player.weapons[existingIndex];
-      if (existing) existing.reserve += type === 'rifle' ? 45 : 12;
+      if (existing) existing.reserve += Math.max(WEAPONS[type].magazine, 12);
       player.activeSlot = existingIndex;
+      player.reloading = false;
+      player.reloadFrames = 0;
+      player.cooldown = 0;
       return true;
     }
     let slot = player.weapons.findIndex((weapon, index) => index > 0 && weapon === null);
     if (slot < 0) slot = player.activeSlot;
-    const stats = WEAPONS[type];
-    player.weapons[slot] = {
-      type,
-      ammo: type === 'rifle' ? 24 : 4,
-      reserve: type === 'rifle' ? 60 : 16,
-    };
+    const ammo = startingWeaponAmmo(type);
+    player.weapons[slot] = { type, ammo: ammo.ammo, reserve: ammo.reserve };
     player.activeSlot = slot;
     player.reloadFrames = 0;
     player.reloading = false;
-    player.cooldown = stats.cooldown;
+    player.cooldown = 0;
     return true;
   }
 
@@ -482,8 +497,9 @@ function equipLoot(player: Player, loot: Loot): boolean {
 }
 
 function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
+  // Pick the closest usable target, so a nearby floor item is not blocked by a more distant chest.
   let nearestChestIndex = -1;
-  let nearestChestDist = 56 * 56;
+  let nearestChestDist = 64 * 64;
   for (let i = 0; i < state.chests.length; i += 1) {
     const chest = state.chests[i];
     const d = distanceSquared(player.x, player.y, chest.x, chest.y);
@@ -492,19 +508,9 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
       nearestChestIndex = i;
     }
   }
-  if (nearestChestIndex >= 0) {
-    const chest = state.chests.splice(nearestChestIndex, 1)[0];
-    const choices: Array<Loot['type']> = ['rifle', 'shotgun', 'shield', 'medkit', 'wood', 'ammo'];
-    const type = choices[Math.floor(ctx.rng() * choices.length)];
-    const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : 1;
-    const item: Loot = { id: makeId(state, 'loot'), x: chest.x + (ctx.rng() - 0.5) * 16, y: chest.y + (ctx.rng() - 0.5) * 16, type, amount };
-    // Opening a chest resolves its reward immediately; unsuitable rewards stay on the ground.
-    if (!equipLoot(player, item)) state.loot.push(item);
-    return;
-  }
 
   let nearestLootIndex = -1;
-  let nearestLootDist = 54 * 54;
+  let nearestLootDist = 64 * 64;
   for (let i = 0; i < state.loot.length; i += 1) {
     const loot = state.loot[i];
     const d = distanceSquared(player.x, player.y, loot.x, loot.y);
@@ -513,6 +519,18 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
       nearestLootIndex = i;
     }
   }
+
+  if (nearestChestIndex >= 0 && nearestChestDist <= nearestLootDist) {
+    const chest = state.chests.splice(nearestChestIndex, 1)[0];
+    const choices: Array<Loot['type']> = ['rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol', 'shield', 'medkit', 'wood', 'ammo'];
+    const type = choices[Math.floor(ctx.rng() * choices.length)];
+    const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : 1;
+    const item: Loot = { id: makeId(state, 'loot'), x: chest.x + (ctx.rng() - 0.5) * 16, y: chest.y + (ctx.rng() - 0.5) * 16, type, amount };
+    // Grant the chest reward on this exact interaction tick; only unusable consumables stay on the ground.
+    if (!equipLoot(player, item)) state.loot.push(item);
+    return;
+  }
+
   if (nearestLootIndex >= 0) {
     const loot = state.loot[nearestLootIndex];
     if (equipLoot(player, loot)) state.loot.splice(nearestLootIndex, 1);
@@ -659,7 +677,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '4',
+  version: '5',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -805,6 +823,9 @@ export default defineSim({
         if (player.reloadFrames === 0) finishReload(player);
       }
 
+      // Interactions are processed before movement, so a pressed key works instantly while in range.
+      if (player.pickup) tryPickup(state, player, ctx);
+
       const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
       if (moveLength > 0.01) {
         const dx = (player.moveX / Math.max(1, moveLength)) * 7.2;
@@ -824,7 +845,6 @@ export default defineSim({
       if (player.slot3 && !player.prevSlot3 && player.weapons[2]) {
         player.activeSlot = 2; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
-      if (player.pickup && !player.prevPickup) tryPickup(state, player, ctx);
       if (player.build && !player.prevBuild) placeWall(state, player);
       if (player.reloadRequest && !player.prevReload) beginReload(player);
       if (player.fire) shoot(state, player, ctx);
