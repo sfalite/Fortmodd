@@ -1,4 +1,6 @@
+import RAPIER from '@dimforge/rapier2d-deterministic-compat';
 import { defineSim } from '@moddio/sim';
+import { bodyFingerprint, rapier, renderBodies } from '@moddio/sim/rapier';
 
 const WORLD_W = 4800;
 const WORLD_H = 3600;
@@ -30,13 +32,13 @@ const WEAPONS = {
 type WeaponType = keyof typeof WEAPONS;
 const WEAPON_TYPES = Object.keys(WEAPONS) as WeaponType[];
 type WeaponStack = { type: WeaponType; ammo: number; reserve: number };
-type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
-type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
+type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; body?: number };
+type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number; body?: number };
 type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'medkit' | 'wood' | 'ammo'; amount: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type Player = {
-  id: string; name: string; isBot: boolean; x: number; y: number; aim: number;
+  id: string; name: string; isBot: boolean; x: number; y: number; aim: number; body: number; collider: number;
   moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean;
   slot1: boolean; slot2: boolean; slot3: boolean;
   prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
@@ -71,6 +73,91 @@ function distanceSquared(x1: number, y1: number, x2: number, y2: number): number
   const dx = x1 - x2;
   const dy = y1 - y2;
   return dx * dx + dy * dy;
+}
+
+// All bodies live in the modd.io deterministic physics world. The package is bundled
+// into sim.js by the SDK; no browser/CDN request is made while a match is running.
+function removePhysicsBody(world: any, handle: number | undefined): void {
+  if (handle === undefined || !world) return;
+  const body = world.getRigidBody(handle);
+  if (body) world.removeRigidBody(body);
+}
+
+function createPlayerPhysicsBody(world: any, x: number, y: number): { body: number; collider: number } {
+  const body = world.createRigidBody(
+    RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(x, y)
+      .lockRotations()
+      .setCanSleep(false)
+  );
+  const collider = world.createCollider(
+    RAPIER.ColliderDesc.ball(PLAYER_R).setFriction(0).setRestitution(0),
+    body
+  );
+  return { body: body.handle, collider: collider.handle };
+}
+
+function createObstaclePhysicsBody(world: any, obstacle: Obstacle): number | undefined {
+  // Bushes remain traversable. Every other map object uses a fixed Rapier collider.
+  if (obstacle.kind === 'bush') return undefined;
+  const roundShape = obstacle.kind === 'tree' || obstacle.kind === 'rock';
+  const w = obstacle.w ?? 60;
+  const h = obstacle.h ?? 60;
+  const bodyX = roundShape ? obstacle.x : obstacle.x + w / 2;
+  const bodyY = roundShape ? obstacle.y : obstacle.y + h / 2;
+  const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(bodyX, bodyY));
+  const collider = roundShape
+    ? RAPIER.ColliderDesc.ball(obstacle.r ?? 12)
+    : RAPIER.ColliderDesc.cuboid(w / 2, h / 2);
+  world.createCollider(collider.setFriction(0).setRestitution(0), body);
+  return body.handle;
+}
+
+function addMapPhysics(world: any, obstacles: Obstacle[]): void {
+  for (const obstacle of obstacles) {
+    const handle = createObstaclePhysicsBody(world, obstacle);
+    if (handle !== undefined) obstacle.body = handle;
+    else delete obstacle.body;
+  }
+}
+
+function createWorldBoundaryColliders(world: any): void {
+  const thickness = 24;
+  const edges = [
+    { x: -thickness, y: WORLD_H / 2, hx: thickness, hy: WORLD_H / 2 + thickness },
+    { x: WORLD_W + thickness, y: WORLD_H / 2, hx: thickness, hy: WORLD_H / 2 + thickness },
+    { x: WORLD_W / 2, y: -thickness, hx: WORLD_W / 2 + thickness, hy: thickness },
+    { x: WORLD_W / 2, y: WORLD_H + thickness, hx: WORLD_W / 2 + thickness, hy: thickness },
+  ];
+  for (const edge of edges) {
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(edge.x, edge.y));
+    world.createCollider(RAPIER.ColliderDesc.cuboid(edge.hx, edge.hy).setFriction(0).setRestitution(0), body);
+  }
+}
+
+function setPlayerPhysicsPosition(world: any, player: Player, x: number, y: number): void {
+  const body = world.getRigidBody(player.body);
+  if (!body) return;
+  body.setTranslation({ x, y }, true);
+  body.setLinvel({ x: 0, y: 0 }, true);
+}
+
+function setPlayerPhysicsVelocity(world: any, player: Player, x: number, y: number): void {
+  const body = world.getRigidBody(player.body);
+  if (body) body.setLinvel({ x, y }, true);
+}
+
+function setPlayerCollisionSensor(world: any, player: Player, sensor: boolean): void {
+  const collider = world.getCollider(player.collider);
+  if (collider) collider.setSensor(sensor);
+}
+
+function syncPlayerFromPhysics(world: any, player: Player): void {
+  const body = world.getRigidBody(player.body);
+  if (!body) return;
+  const position = body.translation();
+  player.x = position.x;
+  player.y = position.y;
 }
 
 function circleTouchesRect(x: number, y: number, radius: number, rect: { x: number; y: number; w: number; h: number }): boolean {
@@ -225,6 +312,7 @@ function desiredBotCount(humans: number): number {
 
 function makePlayer(state: FortmoddState, id: string, name: string, isBot: boolean, ctx: any): Player {
   const spawn = findSpawn(state, ctx, id);
+  const physicsBody = createPlayerPhysicsBody(ctx.physics, spawn.x, spawn.y);
   return {
     id,
     name,
@@ -232,6 +320,8 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     x: spawn.x,
     y: spawn.y,
     aim: 0,
+    body: physicsBody.body,
+    collider: physicsBody.collider,
     moveX: 0,
     moveY: 0,
     fire: false,
@@ -270,6 +360,7 @@ function syncBots(state: FortmoddState, ctx: any): void {
   const currentBotIds = Object.keys(state.players).filter((id) => state.players[id].isBot).sort();
   for (const id of currentBotIds) {
     if (!desiredIds.includes(id)) {
+      removePhysicsBody(ctx.physics, state.players[id].body);
       delete state.players[id];
       removedBotIds.push(id);
     }
@@ -402,8 +493,14 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.phase = 'playing';
   state.phaseFrame = ctx.frame;
   state.roundFrame = 0;
+
+  // Remove the previous round's map bodies before making the new deterministic map.
+  for (const obstacle of state.obstacles) removePhysicsBody(ctx.physics, obstacle.body);
+  for (const wall of state.walls) removePhysicsBody(ctx.physics, wall.body);
+
   const map = createMap(ctx);
   state.obstacles = map.obstacles;
+  addMapPhysics(ctx.physics, state.obstacles);
   state.chests = map.chests;
   state.walls = [];
   state.loot = [];
@@ -419,6 +516,8 @@ function startRound(state: FortmoddState, ctx: any): void {
     const spawn = findSpawn(state, ctx, player.id);
     player.x = spawn.x;
     player.y = spawn.y;
+    setPlayerPhysicsPosition(ctx.physics, player, spawn.x, spawn.y);
+    setPlayerCollisionSensor(ctx.physics, player, false);
     player.aim = 0;
     player.moveX = 0; player.moveY = 0;
     player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false;
@@ -539,7 +638,7 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   }
 }
 
-function placeWall(state: FortmoddState, player: Player): void {
+function placeWall(state: FortmoddState, player: Player, ctx: any): void {
   const cost = 10;
   if (player.wood < cost || state.walls.length >= 220) return;
   const targetX = player.x + Math.cos(player.aim) * 64;
@@ -568,7 +667,14 @@ function placeWall(state: FortmoddState, player: Player): void {
     if (circleTouchesRect(other.x, other.y, PLAYER_R + 2, wallRect)) return;
   }
 
-  state.walls.push({ id: makeId(state, 'wall'), x, y, w: BUILD_SIZE, h: BUILD_SIZE, hp: 150 });
+  const body = ctx.physics.createRigidBody(
+    RAPIER.RigidBodyDesc.fixed().setTranslation(x + BUILD_SIZE / 2, y + BUILD_SIZE / 2)
+  );
+  ctx.physics.createCollider(
+    RAPIER.ColliderDesc.cuboid(BUILD_SIZE / 2, BUILD_SIZE / 2).setFriction(0).setRestitution(0),
+    body
+  );
+  state.walls.push({ id: makeId(state, 'wall'), x, y, w: BUILD_SIZE, h: BUILD_SIZE, hp: 150, body: body.handle });
   player.wood -= cost;
 }
 
@@ -594,7 +700,7 @@ function finishReload(player: Player): void {
   player.reloading = false;
 }
 
-function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string): void {
+function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId: string | undefined, ctx: any): void {
   if (target.deadFrames > 0) return;
   const shieldDamage = Math.min(target.shield, amount);
   target.shield -= shieldDamage;
@@ -603,6 +709,8 @@ function damagePlayer(state: FortmoddState, target: Player, amount: number, atta
 
   target.health = 0;
   target.deadFrames = RESPAWN_FRAMES;
+  setPlayerPhysicsVelocity(ctx.physics, target, 0, 0);
+  setPlayerCollisionSensor(ctx.physics, target, true);
   target.deaths += 1;
   if (attackerId && attackerId !== target.id) {
     const attacker = state.players[attackerId];
@@ -621,7 +729,7 @@ function bulletHitsObstacle(bullet: Bullet, obstacle: Obstacle): boolean {
   return bullet.x >= obstacle.x - 2 && bullet.x <= obstacle.x + (obstacle.w ?? 60) + 2 && bullet.y >= obstacle.y - 2 && bullet.y <= obstacle.y + (obstacle.h ?? 60) + 2;
 }
 
-function updateBullet(state: FortmoddState, bullet: Bullet): void {
+function updateBullet(state: FortmoddState, bullet: Bullet, ctx: any): void {
   bullet.x += bullet.vx;
   bullet.y += bullet.vy;
   bullet.life -= 1;
@@ -632,7 +740,10 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
     if (bullet.x >= wall.x && bullet.x <= wall.x + wall.w && bullet.y >= wall.y && bullet.y <= wall.y + wall.h) {
       wall.hp -= bullet.damage;
       bullet.life = 0;
-      if (wall.hp <= 0) state.walls.splice(i, 1);
+      if (wall.hp <= 0) {
+        removePhysicsBody(ctx.physics, wall.body);
+        state.walls.splice(i, 1);
+      }
       return;
     }
   }
@@ -646,7 +757,7 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
     const target = state.players[id];
     if (id === bullet.owner || target.deadFrames > 0) continue;
     if (distanceSquared(bullet.x, bullet.y, target.x, target.y) <= (PLAYER_R + 3) * (PLAYER_R + 3)) {
-      damagePlayer(state, target, bullet.damage, bullet.owner);
+      damagePlayer(state, target, bullet.damage, bullet.owner, ctx);
       bullet.life = 0;
       return;
     }
@@ -679,8 +790,10 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '6',
-  // Predict the whole deterministic world so locally fired shots and hits respond immediately.
+  version: '7',
+  // Rapier 2D is instantiated by the SDK as part of the deterministic simulation world.
+  physics: rapier(RAPIER, { gravity: { x: 0, y: 0 }, timestep: 1 / 20 }),
+  // Predict the whole deterministic world so local gameplay stays responsive.
   predict: 'world',
   tickRate: 20,
   maxPlayers: 32,
@@ -692,6 +805,8 @@ export default defineSim({
 
   init(ctx): FortmoddState {
     const map = createMap(ctx);
+    addMapPhysics(ctx.physics, map.obstacles);
+    createWorldBoundaryColliders(ctx.physics);
     return {
       players: {},
       obstacles: map.obstacles,
@@ -715,6 +830,8 @@ export default defineSim({
   },
 
   leave(state: FortmoddState, id: string, ctx) {
+    const leaving = state.players[id];
+    if (leaving) removePhysicsBody(ctx.physics, leaving.body);
     delete state.players[id];
     syncBots(state, ctx);
     if (humanPlayerCount(state) === 0) {
@@ -808,14 +925,19 @@ export default defineSim({
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
     state.storm.radius = Math.max(170, 2340 - ticksAfterStart * 0.28);
 
+    // Pass 1: age respawns/timers and prepare deterministic Rapier velocities.
+    // The speed is 7.2 world units per tick at 20 Hz (144 units/second).
     for (const id of playerIds) {
       const player = state.players[id];
       if (player.deadFrames > 0) {
         player.deadFrames -= 1;
+        setPlayerPhysicsVelocity(ctx.physics, player, 0, 0);
         if (player.deadFrames === 0) {
           const spawn = findSpawn(state, ctx, player.id);
           player.x = spawn.x;
           player.y = spawn.y;
+          setPlayerPhysicsPosition(ctx.physics, player, spawn.x, spawn.y);
+          setPlayerCollisionSensor(ctx.physics, player, false);
           player.health = 100;
           player.shield = 0;
           player.wood = Math.max(player.wood, 30);
@@ -825,6 +947,8 @@ export default defineSim({
           player.reloadFrames = 0;
           player.reloading = false;
           // colorIndex deliberately persists through death/respawn within a round.
+        } else {
+          setPlayerCollisionSensor(ctx.physics, player, true);
         }
         player.prevBuild = player.build;
         player.prevPickup = player.pickup;
@@ -841,18 +965,21 @@ export default defineSim({
         if (player.reloadFrames === 0) finishReload(player);
       }
 
-      // Interactions are processed before movement, so a pressed key works instantly while in range.
-      if (player.pickup) tryPickup(state, player, ctx);
-
       const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
-      if (moveLength > 0.01) {
-        const dx = (player.moveX / Math.max(1, moveLength)) * 7.2;
-        const dy = (player.moveY / Math.max(1, moveLength)) * 7.2;
-        const nextX = player.x + dx;
-        if (!positionBlocked(state, nextX, player.y, PLAYER_R, player.id)) player.x = nextX;
-        const nextY = player.y + dy;
-        if (!positionBlocked(state, player.x, nextY, PLAYER_R, player.id)) player.y = nextY;
-      }
+      const speed = moveLength > 0.01 ? 144 / Math.max(1, moveLength) : 0;
+      setPlayerPhysicsVelocity(ctx.physics, player, player.moveX * speed, player.moveY * speed);
+    }
+
+    // Exactly one deterministic physics step per simulation frame.
+    ctx.physics.step();
+    for (const id of playerIds) syncPlayerFromPhysics(ctx.physics, state.players[id]);
+
+    // Pass 2: interactions and game actions use the positions Rapier resolved this tick.
+    for (const id of playerIds) {
+      const player = state.players[id];
+      if (player.deadFrames > 0) continue;
+
+      if (player.pickup) tryPickup(state, player, ctx);
 
       if (player.slot1 && !player.prevSlot1 && player.weapons[0]) {
         player.activeSlot = 0; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
@@ -863,12 +990,12 @@ export default defineSim({
       if (player.slot3 && !player.prevSlot3 && player.weapons[2]) {
         player.activeSlot = 2; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
-      if (player.build && !player.prevBuild) placeWall(state, player);
+      if (player.build && !player.prevBuild) placeWall(state, player, ctx);
       if (player.reloadRequest && !player.prevReload) beginReload(player);
       if (player.fire) shoot(state, player, ctx);
 
       if (state.roundFrame % 20 === 0 && distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
-        damagePlayer(state, player, 4);
+        damagePlayer(state, player, 4, undefined, ctx);
       }
 
       player.prevBuild = player.build;
@@ -879,8 +1006,16 @@ export default defineSim({
       player.prevSlot3 = player.slot3;
     }
 
-    for (const bullet of state.bullets) updateBullet(state, bullet);
+    for (const bullet of state.bullets) updateBullet(state, bullet, ctx);
     state.bullets = state.bullets.filter((bullet) => bullet.life > 0);
     state.walls = state.walls.filter((wall) => wall.hp > 0);
+  },
+
+  fingerprint(state: FortmoddState, id: string, { physics }: any) {
+    return bodyFingerprint(physics, state.players[id].body);
+  },
+
+  render(state: FortmoddState, { physics }: any) {
+    return { ...state, bodies: renderBodies(physics) };
   },
 });
