@@ -1,7 +1,7 @@
 import { defineSim } from '@moddio/sim';
 
-const WORLD_W = 4800;
-const WORLD_H = 3600;
+const WORLD_W = 6000;
+const WORLD_H = 4500;
 const PLAYER_R = 13;
 const BUILD_SIZE = 48;
 const TWO_PI = Math.PI * 2;
@@ -32,13 +32,15 @@ const WEAPON_TYPES = Object.keys(WEAPONS) as WeaponType[];
 type WeaponStack = { type: WeaponType; ammo: number; reserve: number };
 type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
-type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'medkit' | 'wood' | 'ammo'; amount: number };
+type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'medkit' | 'wood' | 'ammo' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type Player = {
   id: string; name: string; isBot: boolean; x: number; y: number; aim: number;
   moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean;
-  slot1: boolean; slot2: boolean; slot3: boolean;
+  slot1: boolean; slot2: boolean; slot3: boolean; jump: boolean; prevJump: boolean;
+  inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX: number; flightOffsetY: number;
+  speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
   prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; colorIndex: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
@@ -53,6 +55,7 @@ type FortmoddState = {
   chests: Chest[];
   bullets: Bullet[];
   storm: { x: number; y: number; radius: number };
+  plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   nextEntityId: number;
   frame: number;
   roundFrame: number;
@@ -99,7 +102,7 @@ function positionBlocked(state: FortmoddState, x: number, y: number, radius: num
   for (const id of Object.keys(state.players).sort()) {
     if (id === ignorePlayerId) continue;
     const other = state.players[id];
-    if (other.deadFrames > 0) continue;
+    if (other.deadFrames > 0 || other.inPlane || other.parachuting) continue;
     if (distanceSquared(x, y, other.x, other.y) < (radius + PLAYER_R) * (radius + PLAYER_R)) return true;
   }
   return false;
@@ -117,6 +120,49 @@ function findSpawn(state: FortmoddState, ctx: any, ignorePlayerId?: string): { x
   }
   // The middle of the map is deliberately left open as a safe fallback.
   return { x: centerX, y: centerY };
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function updatePlane(state: FortmoddState): void {
+  if (!state.plane.active) return;
+  state.plane.frame += 1;
+  const progress = Math.min(1, state.plane.frame / 180);
+  const startX = 160;
+  const startY = 420;
+  const endX = WORLD_W - 160;
+  const endY = WORLD_H - 420;
+  state.plane.x = startX + (endX - startX) * progress;
+  state.plane.y = startY + (endY - startY) * progress;
+  state.plane.angle = Math.atan2(endY - startY, endX - startX);
+  if (progress >= 1) state.plane.active = false;
+}
+
+function beginParachuteDrop(state: FortmoddState, player: Player): void {
+  player.inPlane = false;
+  player.parachuting = true;
+  player.parachuteFrames = 70;
+  player.x = clamp(state.plane.x + player.flightOffsetX, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
+  player.y = clamp(state.plane.y + player.flightOffsetY, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+  player.fire = false;
+  player.build = false;
+  player.pickup = false;
+  player.reloadRequest = false;
+}
+
+function findLandingSpot(state: FortmoddState, ctx: any, x: number, y: number, ignorePlayerId: string): { x: number; y: number } {
+  for (let radius = 0; radius <= 220; radius += 22) {
+    const steps = radius === 0 ? 1 : 16;
+    for (let i = 0; i < steps; i += 1) {
+      const angle = (i / steps) * TWO_PI;
+      const candidateX = clamp(x + Math.cos(angle) * radius, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
+      const candidateY = clamp(y + Math.sin(angle) * radius, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+      if (!positionBlocked(state, candidateX, candidateY, PLAYER_R, ignorePlayerId)) return { x: candidateX, y: candidateY };
+    }
+  }
+  return findSpawn(state, ctx, ignorePlayerId);
 }
 
 function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[] } {
@@ -148,6 +194,18 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[] } {
     ['lake', 1460, 420, 260, 155], ['lake', 340, 1880, 285, 180], ['lake', 3090, 1260, 330, 200],
     ['lake', 3420, 2670, 270, 165], ['lake', 1830, 930, 235, 145],
     ['crate', 1720, 310, 34, 34], ['crate', 1765, 325, 34, 34], ['crate', 3650, 1430, 34, 34],
+    // New expanded-map locations: Skyport, eastern wetlands and the southern highlands.
+    ['warehouse', 4930, 275, 250, 165], ['warehouse', 5300, 290, 250, 165],
+    ['house', 4985, 745, 150, 112], ['house', 5350, 835, 160, 118], ['tower', 5700, 930, 88, 88],
+    ['farm', 5080, 1190, 300, 195], ['ruins', 5480, 1560, 190, 130],
+    ['house', 4920, 1840, 150, 112], ['warehouse', 5360, 2040, 245, 160],
+    ['lake', 5700, 2390, 230, 160], ['house', 5000, 2635, 160, 118], ['tower', 5530, 2820, 86, 86],
+    ['farm', 5120, 3100, 300, 195], ['warehouse', 5535, 3460, 255, 170],
+    ['house', 5070, 3825, 155, 115], ['ruins', 4590, 3890, 185, 130],
+    ['house', 4080, 4120, 155, 115], ['lake', 3370, 4090, 270, 165],
+    ['farm', 2600, 4050, 300, 190], ['house', 1990, 4140, 150, 112],
+    ['warehouse', 1210, 3990, 235, 155], ['tower', 700, 4050, 84, 84],
+    ['lake', 430, 3650, 270, 165], ['house', 860, 3860, 155, 115],
   ];
 
   for (const [kind, x, y, w, h] of structures) {
@@ -156,7 +214,7 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[] } {
   }
 
   // Randomized nature makes every room's map varied while remaining deterministic.
-  for (let i = 0; i < 235; i += 1) {
+  for (let i = 0; i < 345; i += 1) {
     let placed = false;
     for (let attempt = 0; attempt < 18 && !placed; attempt += 1) {
       const x = 70 + ctx.rng() * (WORLD_W - 140);
@@ -182,7 +240,7 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[] } {
   }
 
   const chests: Chest[] = [];
-  for (let i = 0; i < 74; i += 1) {
+  for (let i = 0; i < 118; i += 1) {
     for (let attempt = 0; attempt < 80; attempt += 1) {
       const x = 95 + ctx.rng() * (WORLD_W - 190);
       const y = 95 + ctx.rng() * (WORLD_H - 190);
@@ -241,6 +299,17 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     slot1: false,
     slot2: false,
     slot3: false,
+    jump: false,
+    prevJump: false,
+    inPlane: false,
+    parachuting: false,
+    parachuteFrames: 0,
+    flightOffsetX: 0,
+    flightOffsetY: 0,
+    speedBoostFrames: 0,
+    stormGuardFrames: 0,
+    magnetFrames: 0,
+    coins: 0,
     prevBuild: false,
     prevPickup: false,
     prevReload: false,
@@ -299,8 +368,22 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
       bot.pickup = false;
       bot.build = false;
       bot.reloadRequest = false;
+      bot.jump = false;
       continue;
     }
+
+    if (bot.inPlane) {
+      bot.moveX = 0;
+      bot.moveY = 0;
+      bot.fire = false;
+      bot.pickup = false;
+      bot.build = false;
+      bot.reloadRequest = false;
+      const botIndex = Math.max(0, BOT_DEFINITIONS.findIndex((entry) => entry.id === bot.id));
+      bot.jump = !state.plane.active || state.plane.frame >= 32 + botIndex * 36;
+      continue;
+    }
+    bot.jump = false;
 
     let targetPlayer: Player | null = null;
     let targetDistance = Number.POSITIVE_INFINITY;
@@ -409,7 +492,8 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.loot = [];
   state.bullets = [];
   state.nextEntityId = 1;
-  state.storm = { x: WORLD_W / 2, y: WORLD_H / 2, radius: 2340 };
+  state.storm = { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 };
+  state.plane = { active: true, x: 160, y: 420, angle: Math.atan2(WORLD_H - 840, WORLD_W - 320), frame: 0 };
 
   const ids = Object.keys(state.players).sort();
   for (const id of ids) state.players[id].deadFrames = 1;
@@ -422,13 +506,19 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.aim = 0;
     player.moveX = 0; player.moveY = 0;
     player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false;
-    player.slot1 = false; player.slot2 = false; player.slot3 = false;
+    player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false; player.prevJump = false;
     player.prevBuild = false; player.prevPickup = false; player.prevReload = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
     player.health = 100; player.shield = 0; player.deadFrames = 0;
-    player.kills = 0; player.deaths = 0; player.wood = 50;
+    player.kills = 0; player.deaths = 0; player.wood = 50; player.coins = 0;
     player.weapons = [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null];
     player.activeSlot = 0; player.cooldown = 0; player.reloadFrames = 0; player.reloading = false;
+    player.inPlane = true; player.parachuting = false; player.parachuteFrames = 0;
+    player.flightOffsetX = ((index % 5) - 2) * 17;
+    player.flightOffsetY = ((Math.floor(index / 5) % 3) - 1) * 15;
+    player.x = state.plane.x + player.flightOffsetX;
+    player.y = state.plane.y + player.flightOffsetY;
+    player.speedBoostFrames = 0; player.stormGuardFrames = 0; player.magnetFrames = 0;
   }
 }
 
@@ -494,14 +584,31 @@ function equipLoot(player: Player, loot: Loot): boolean {
     weapon.reserve += loot.amount;
     return true;
   }
+  if (loot.type === 'speed_boost') {
+    player.speedBoostFrames = Math.max(player.speedBoostFrames, 20 * 15);
+    return true;
+  }
+  if (loot.type === 'storm_guard') {
+    player.stormGuardFrames = Math.max(player.stormGuardFrames, 20 * 45);
+    return true;
+  }
+  if (loot.type === 'magnet') {
+    player.magnetFrames = Math.max(player.magnetFrames, 20 * 15);
+    return true;
+  }
+  if (loot.type === 'coin') {
+    player.coins = Math.min(9999, player.coins + loot.amount);
+    return true;
+  }
   return false;
 }
 
 function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   // Pick the closest usable target, so a nearby floor item is not blocked by a more distant chest.
   let nearestChestIndex = -1;
-  // Generous 112-unit reach makes interaction reliable without requiring pixel-perfect positioning.
-  let nearestChestDist = 112 * 112;
+  // The magnet utility temporarily extends pickup reach, without requiring pixel-perfect positioning.
+  const pickupReach = player.magnetFrames > 0 ? 180 : 112;
+  let nearestChestDist = pickupReach * pickupReach;
   for (let i = 0; i < state.chests.length; i += 1) {
     const chest = state.chests[i];
     const d = distanceSquared(player.x, player.y, chest.x, chest.y);
@@ -512,7 +619,7 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   }
 
   let nearestLootIndex = -1;
-  let nearestLootDist = 112 * 112;
+  let nearestLootDist = pickupReach * pickupReach;
   for (let i = 0; i < state.loot.length; i += 1) {
     const loot = state.loot[i];
     const d = distanceSquared(player.x, player.y, loot.x, loot.y);
@@ -524,9 +631,9 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
 
   if (nearestChestIndex >= 0 && nearestChestDist <= nearestLootDist) {
     const chest = state.chests.splice(nearestChestIndex, 1)[0];
-    const choices: Array<Loot['type']> = ['rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol', 'shield', 'medkit', 'wood', 'ammo'];
+    const choices: Array<Loot['type']> = ['rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol', 'shield', 'medkit', 'wood', 'ammo', 'speed_boost', 'storm_guard', 'coin', 'magnet'];
     const type = choices[Math.floor(ctx.rng() * choices.length)];
-    const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : 1;
+    const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : type === 'coin' ? 3 + Math.floor(ctx.rng() * 8) : 1;
     const item: Loot = { id: makeId(state, 'loot'), x: chest.x + (ctx.rng() - 0.5) * 16, y: chest.y + (ctx.rng() - 0.5) * 16, type, amount };
     // Grant the chest reward on this exact interaction tick; only unusable consumables stay on the ground.
     if (!equipLoot(player, item)) state.loot.push(item);
@@ -679,7 +786,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '6',
+  version: '7',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -687,7 +794,7 @@ export default defineSim({
   input: {
     move: ['i8', 'i8'],
     aim: 'u16',
-    buttons: { flags: ['fire', 'build', 'pickup', 'reload', 'slot1', 'slot2', 'slot3'] },
+    buttons: { flags: ['fire', 'build', 'pickup', 'reload', 'slot1', 'slot2', 'slot3', 'jump'] },
   },
 
   init(ctx): FortmoddState {
@@ -699,7 +806,8 @@ export default defineSim({
       loot: [],
       chests: map.chests,
       bullets: [],
-      storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 2340 },
+      storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 },
+      plane: { active: false, x: 160, y: 420, angle: Math.atan2(WORLD_H - 840, WORLD_W - 320), frame: 0 },
       nextEntityId: 1,
       frame: 0,
       roundFrame: 0,
@@ -738,6 +846,7 @@ export default defineSim({
     player.slot1 = input.buttons.slot1;
     player.slot2 = input.buttons.slot2;
     player.slot3 = input.buttons.slot3;
+    player.jump = input.buttons.jump;
   },
 
   step(state: FortmoddState, ctx) {
@@ -804,9 +913,10 @@ export default defineSim({
       return;
     }
 
+    updatePlane(state);
     updateBotInputs(state, ctx);
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
-    state.storm.radius = Math.max(170, 2340 - ticksAfterStart * 0.28);
+    state.storm.radius = Math.max(170, 3800 - ticksAfterStart * 0.54);
 
     for (const id of playerIds) {
       const player = state.players[id];
@@ -824,6 +934,9 @@ export default defineSim({
           player.cooldown = 0;
           player.reloadFrames = 0;
           player.reloading = false;
+          player.inPlane = false; player.parachuting = false; player.parachuteFrames = 0;
+          player.speedBoostFrames = 0; player.stormGuardFrames = 0; player.magnetFrames = 0;
+          player.prevJump = player.jump;
           // colorIndex deliberately persists through death/respawn within a round.
         }
         player.prevBuild = player.build;
@@ -832,6 +945,45 @@ export default defineSim({
         player.prevSlot1 = player.slot1;
         player.prevSlot2 = player.slot2;
         player.prevSlot3 = player.slot3;
+        player.prevJump = player.jump;
+        continue;
+      }
+
+      if (player.speedBoostFrames > 0) player.speedBoostFrames -= 1;
+      if (player.stormGuardFrames > 0) player.stormGuardFrames -= 1;
+      if (player.magnetFrames > 0) player.magnetFrames -= 1;
+
+      const jumpPressed = player.jump && !player.prevJump;
+      if (player.inPlane) {
+        if (state.plane.active) {
+          player.x = clamp(state.plane.x + player.flightOffsetX, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
+          player.y = clamp(state.plane.y + player.flightOffsetY, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+        }
+        if (jumpPressed || !state.plane.active) {
+          beginParachuteDrop(state, player);
+        } else {
+          player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest;
+          player.prevSlot1 = player.slot1; player.prevSlot2 = player.slot2; player.prevSlot3 = player.slot3; player.prevJump = player.jump;
+          continue;
+        }
+      }
+
+      if (player.parachuting) {
+        const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
+        if (moveLength > 0.01) {
+          const dx = (player.moveX / Math.max(1, moveLength)) * 3.8;
+          const dy = (player.moveY / Math.max(1, moveLength)) * 3.8;
+          player.x = clamp(player.x + dx, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
+          player.y = clamp(player.y + dy, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+        }
+        player.parachuteFrames -= 1;
+        if (player.parachuteFrames <= 0) {
+          const landing = findLandingSpot(state, ctx, player.x, player.y, player.id);
+          player.x = landing.x; player.y = landing.y;
+          player.parachuting = false;
+        }
+        player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest;
+        player.prevSlot1 = player.slot1; player.prevSlot2 = player.slot2; player.prevSlot3 = player.slot3; player.prevJump = player.jump;
         continue;
       }
 
@@ -846,8 +998,9 @@ export default defineSim({
 
       const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
       if (moveLength > 0.01) {
-        const dx = (player.moveX / Math.max(1, moveLength)) * 7.2;
-        const dy = (player.moveY / Math.max(1, moveLength)) * 7.2;
+        const movementSpeed = player.speedBoostFrames > 0 ? 10.2 : 7.2;
+        const dx = (player.moveX / Math.max(1, moveLength)) * movementSpeed;
+        const dy = (player.moveY / Math.max(1, moveLength)) * movementSpeed;
         const nextX = player.x + dx;
         if (!positionBlocked(state, nextX, player.y, PLAYER_R, player.id)) player.x = nextX;
         const nextY = player.y + dy;
@@ -867,7 +1020,7 @@ export default defineSim({
       if (player.reloadRequest && !player.prevReload) beginReload(player);
       if (player.fire) shoot(state, player, ctx);
 
-      if (state.roundFrame % 20 === 0 && distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
+      if (player.stormGuardFrames <= 0 && state.roundFrame % 20 === 0 && distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
         damagePlayer(state, player, 4);
       }
 
@@ -877,6 +1030,7 @@ export default defineSim({
       player.prevSlot1 = player.slot1;
       player.prevSlot2 = player.slot2;
       player.prevSlot3 = player.slot3;
+      player.prevJump = player.jump;
     }
 
     for (const bullet of state.bullets) updateBullet(state, bullet);

@@ -4,19 +4,19 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 
 ## Features in this build
 
-- A larger 4,800 × 3,600 top-down map with villages, warehouses, towers, ruins, a farm, lakes, crates, roads, grass zones, trees, bushes, rocks, and 74 randomized chests.
+- A larger 6,000 × 4,500 top-down map with villages, warehouses, towers, ruins, a farm, lakes, crates, roads, grass zones, trees, bushes, rocks, and 118 randomized chests.
 - A main menu that lists Fortmodd rooms in modd.io's available regions (North America, South America, Europe, and Asia), with quick-join, join-region, create-region-server, refresh, and in-game server switching.
 - A waiting screen displays **WAITING FOR PLAYERS...**. Two named bots, **Starta** and **Bothan**, join rooms with one or two human players and are removed when three or more human players are connected.
 - Multiplayer movement and mouse aiming through modd.io's deterministic simulation. The character and weapon point toward the mouse, and `predict: 'world'` remains enabled so local shots and hits feel immediate.
 - Seven weapons: pistol, assault rifle, shotgun, SMG, sniper rifle, burst rifle, and heavy pistol, each with its own magazine, damage, firing interval, projectile speed, spread, and reload time.
 - Starta and Bothan attack any nearby living opponent, including each other, so they do not automatically team up against humans.
-- Health and shield, medkits, ammo, wood, a shrinking storm, and wooden-wall building.
-- Chest rewards are resolved immediately on the same interaction tick. Hold **E** and the closest chest or ground item is activated as soon as it is within 112 units; the more generous reach avoids precise positioning and there is no pickup cooldown. The local input remains predicted with `predict: 'world'`.
+- Health and shield, medkits, ammo, wood, coins, temporary speed boosts, storm protection, a loot magnet, a shrinking storm, and wooden-wall building.
+- Chest rewards are resolved immediately on the same interaction tick. Hold **E** and the closest chest or ground item is activated as soon as it is within 112 units (the loot magnet temporarily extends the range); the more generous reach avoids precise positioning and there is no pickup cooldown. The local input remains predicted with `predict: 'world'`.
 - A distinct color per player for the current round. The color remains the same after death/respawn and is reassigned only when the next round begins.
-- A visible ten-second countdown before the first match, followed by six-minute rounds and a ten-second intermission between rounds. Players keep respawning within a round; each new round resets the map, equipment, stats, and player colors.
+- A visible ten-second countdown before the first match, an airplane drop route and steerable parachute at round start, six-minute rounds, and a ten-second intermission between rounds. Players keep respawning within a round; each new round resets the map, equipment, stats, and player colors.
 - Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.
 
-This is still a playable foundation rather than a full Fortnite feature set: there is no plane/drop phase, parachute, full building editor, or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
+This is still a playable foundation rather than a full Fortnite feature set: it has an arcade plane-and-parachute drop, but no full building editor or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
 
 ## Controls
 
@@ -25,7 +25,8 @@ This is still a playable foundation rather than a full Fortnite feature set: the
 - **Hold E** — open a nearby chest or pick up nearby loot immediately; the game interacts as soon as you enter range
 - **Q** — build a wooden wall (10 wood)
 - **R** — reload
-- **1 / 2 / 3** — select an occupied weapon slot
+- **1 / 2 / 3 or click a slot** — select an occupied inventory slot; quick taps are latched so they are less likely to be missed
+- **Space** — jump from the plane; steer the parachute with WASD
 
 ## Project structure
 
@@ -33,6 +34,8 @@ This is still a playable foundation rather than a full Fortnite feature set: the
 Fortmodd/
   moddio.json
   sim.ts
+  server.ts
+  tsconfig.json
   package.json
   client/
     index.html
@@ -76,3 +79,13 @@ The archive intentionally omits `node_modules`, generated build output, and logi
 ## Bots
 
 The simulation automatically maintains two named bot opponents (Starta and Bothan) when one or two human players are connected, and removes both when 3 or more human players are connected. Starta and Bothan move toward chests and loot, collect items, choose the nearest living opponent regardless of whether that opponent is human or bot, fire their weapons, and respawn using the same match rules as human players. Rifle fire has a 100 ms interval, pistol 250 ms, shotgun 600 ms, and the new SMG, sniper, burst rifle, and heavy pistol have separate tunable firing rates. The SDK predicts the deterministic world locally so shots and hits appear immediately for the shooter. Bot entities live in the deterministic simulation state and are removed when the room has no human players. Shooting responsiveness uses whole-world prediction (`predict: 'world'`) plus weapon-specific firing intervals. This version deliberately leaves that prediction setting unchanged.
+
+
+## New update — map, drop route, utility loot, and controls
+
+- The map is now 6,000 × 4,500 with additional towns, farms, lakes, ruins, warehouses, trees, rocks, bushes, and an airfield/road network.
+- Every round starts with a plane crossing the map. Press Space to jump; steer during the parachute descent with WASD. Players who do not jump are automatically dropped when the plane finishes its route.
+- New utility pickups: Speed Boost (15 seconds), Storm Guard (45 seconds), Loot Magnet (15 seconds), and Coins. They appear in chests and are applied immediately on pickup. Inventory slot changes now accept both keyboard shortcuts and direct clicks, with short key presses latched between simulation ticks.
+
+
+This release keeps the existing weapon roster and focuses new gameplay on the expanded map, plane/parachute drop, utility pickups, and more reliable inventory controls. It does not add grenade mechanics.
