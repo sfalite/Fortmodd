@@ -578,7 +578,7 @@ async function showServerMenu(fromStart: boolean): Promise<void> {
   quickPlayButton && (quickPlayButton.hidden = !firstScreen);
   returnMatchButton && (returnMatchButton.hidden = firstScreen);
   if (menuDescription) menuDescription.textContent = firstScreen
-    ? 'Choose a region or join a live Fortmodd server. Bots fill smaller matches: 10 bots for 1 player, 5 for 2, and none for 3+.'
+    ? 'Choose a region or join a live Fortmodd server. Starta and Bothan join matches with 1–2 humans and leave when 3 or more humans are connected.'
     : 'Browse the available Fortmodd rooms and switch regions without leaving the game.';
   setMenuVisibility(true);
   await refreshServerList();
