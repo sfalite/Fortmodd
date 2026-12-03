@@ -64,7 +64,7 @@ function getInput() {
   };
 }
 
-type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun'; ammo: number; reserve: number };
+type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol'; ammo: number; reserve: number };
 type Player = {
   id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number;
   deadFrames: number; kills: number; deaths: number; colorIndex: number; wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
@@ -81,9 +81,9 @@ type GameState = {
   phase: 'waiting' | 'playing' | 'intermission'; phaseFrame: number;
 };
 
-const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun' };
-const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a' };
-const lootLabels: Record<string, string> = { rifle: 'RIFLE', shotgun: 'SHOTGUN', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO' };
+const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol' };
+const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a' };
+const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO' };
 
 function colorForPlayer(player: Player): string {
   // colorIndex is assigned by the authoritative simulation once per round and survives respawns.
@@ -258,7 +258,7 @@ function drawLoot(c: CanvasRenderingContext2D, item: Loot, frame: number): void 
   c.fillStyle = color; c.beginPath(); c.arc(item.x, item.y + pulse, 10, 0, Math.PI * 2); c.fill();
   c.strokeStyle = '#fff4d6'; c.lineWidth = 2; c.stroke();
   c.fillStyle = '#29351e'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  const glyph = item.type === 'medkit' ? '+' : item.type === 'shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' ? 'A' : '✦';
+  const glyph = item.type === 'medkit' ? '+' : item.type === 'shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' ? 'A' : item.type === 'sniper' ? 'N' : item.type === 'heavy_pistol' ? 'H' : item.type === 'burst' ? 'B' : item.type === 'smg' ? 'M' : '✦';
   c.fillText(glyph, item.x, item.y + pulse + .5);
 }
 
@@ -433,13 +433,14 @@ function draw(state: GameState, playerId: string): void {
     drawHud(ctx!, state, player, width, height);
     if (player && player.deadFrames === 0) {
       let nearby = '';
+      let nearestDistance = 64 * 64;
       for (const chest of state.chests ?? []) {
-        if ((player.x - chest.x) ** 2 + (player.y - chest.y) ** 2 < 56 ** 2) { nearby = 'E  OPEN CHEST'; break; }
+        const d = (player.x - chest.x) ** 2 + (player.y - chest.y) ** 2;
+        if (d < nearestDistance) { nearestDistance = d; nearby = 'E  OPEN CHEST'; }
       }
-      if (!nearby) {
-        for (const item of state.loot ?? []) {
-          if ((player.x - item.x) ** 2 + (player.y - item.y) ** 2 < 54 ** 2) { nearby = `E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; break; }
-        }
+      for (const item of state.loot ?? []) {
+        const d = (player.x - item.x) ** 2 + (player.y - item.y) ** 2;
+        if (d < nearestDistance) { nearestDistance = d; nearby = `E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; }
       }
       if (nearby) {
         ctx!.fillStyle = 'rgba(12,25,18,.82)'; roundRect(ctx!, width / 2 - 105, height / 2 + 46, 210, 27, 6); ctx!.fill();
