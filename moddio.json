@@ -1,9 +1,8 @@
 {
-  "name": "blank",
-  "title": "Blank",
-  "sim": "sim.ts",
-  "server": "server.ts",
-  "client": "client/index.html",
-  "products": [],
-  "game": "fortmodd"
+  "name": "fortmodd",
+  "title": "Fortmodd",
+  "playersPerRoom": 32,
+  "tickRate": 20,
+  "menu": false,
+  "products": []
 }

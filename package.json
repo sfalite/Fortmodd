@@ -1,6 +1,16 @@
 {
-  "name": "@moddio-games/blank",
+  "name": "fortmodd",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "dependencies": { "@moddio/sim": "0.6.0", "@moddio/server": "0.6.0", "@moddio/client": "0.6.0" }
+  "description": "A 2D top-down battle royale prototype for modd.io",
+  "scripts": {
+    "dev": "moddio dev",
+    "test": "moddio test",
+    "play": "moddio play",
+    "publish": "moddio publish"
+  },
+  "devDependencies": {
+    "moddio": "latest"
+  }
 }
