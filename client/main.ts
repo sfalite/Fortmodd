@@ -1,9 +1,16 @@
-import { controls, mergeSelf, playInWorker } from '@moddio/client/browser';
+import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchRoom } from '@moddio/client/browser';
 
-const WORLD_W = 3200;
-const WORLD_H = 2400;
+const WORLD_W = 4800;
+const WORLD_H = 3600;
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
-const statusElement = document.querySelector<HTMLDivElement>('#status');
+const serverMenu = document.querySelector<HTMLDivElement>('#server-menu');
+const serverList = document.querySelector<HTMLDivElement>('#server-list');
+const menuStatus = document.querySelector<HTMLDivElement>('#menu-status');
+const menuDescription = document.querySelector<HTMLParagraphElement>('#menu-description');
+const quickPlayButton = document.querySelector<HTMLButtonElement>('#quick-play');
+const returnMatchButton = document.querySelector<HTMLButtonElement>('#return-match');
+const refreshServersButton = document.querySelector<HTMLButtonElement>('#refresh-servers');
+const menuToggleButton = document.querySelector<HTMLButtonElement>('#open-menu');
 if (!canvas) throw new Error('Fortmodd could not find its canvas.');
 const ctx = canvas.getContext('2d');
 if (!ctx) throw new Error('Fortmodd could not create a 2D canvas context.');
@@ -60,28 +67,28 @@ function getInput() {
 type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun'; ammo: number; reserve: number };
 type Player = {
   id: string; name: string; x: number; y: number; aim: number; health: number; shield: number;
-  deadFrames: number; kills: number; deaths: number; wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
+  deadFrames: number; kills: number; deaths: number; colorIndex: number; wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean;
 };
-type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock'; x: number; y: number; w?: number; h?: number; r?: number };
+type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type GameState = {
   players: Record<string, Player>; obstacles: Obstacle[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[];
-  storm: { x: number; y: number; radius: number }; frame: number;
+  storm: { x: number; y: number; radius: number }; frame: number; roundFrame: number; round: number;
+  phase: 'waiting' | 'playing' | 'intermission'; phaseFrame: number;
 };
 
 const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun' };
 const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a' };
 const lootLabels: Record<string, string> = { rifle: 'RIFLE', shotgun: 'SHOTGUN', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO' };
 
-function colorForId(id: string): string {
-  let hash = 7;
-  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
-  const palette = ['#f1cb4c', '#ef7b5a', '#5db6e8', '#b88ceb', '#62cf9b', '#f08ac4', '#e5e8ee'];
-  return palette[hash % palette.length];
+function colorForPlayer(player: Player): string {
+  // colorIndex is assigned by the authoritative simulation once per round and survives respawns.
+  const hue = ((Math.max(0, player.colorIndex || 0) * 137.508) % 360).toFixed(1);
+  return `hsl(${hue} 76% 61%)`;
 }
 
 function tileHash(x: number, y: number): number {
@@ -104,6 +111,15 @@ function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number,
 function drawGround(c: CanvasRenderingContext2D, camX: number, camY: number, width: number, height: number, zoom: number): void {
   c.fillStyle = '#70b957';
   c.fillRect(0, 0, WORLD_W, WORLD_H);
+  // Distinct landscape zones: dry fields, darker forests and a pale quarry.
+  c.fillStyle = 'rgba(211, 185, 111, .30)';
+  c.beginPath(); c.ellipse(4050, 610, 520, 360, -.18, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.ellipse(950, 3140, 440, 250, .14, 0, Math.PI * 2); c.fill();
+  c.fillStyle = 'rgba(23, 87, 47, .16)';
+  c.beginPath(); c.ellipse(460, 2080, 460, 560, -.2, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.ellipse(3200, 2180, 500, 420, .4, 0, Math.PI * 2); c.fill();
+  c.fillStyle = 'rgba(134, 139, 121, .23)';
+  c.beginPath(); c.ellipse(1700, 2710, 330, 215, .25, 0, Math.PI * 2); c.fill();
   const tile = 96;
   const minX = Math.max(0, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
   const maxX = Math.min(WORLD_W, camX + width / (2 * zoom) + tile);
@@ -128,8 +144,10 @@ function drawGround(c: CanvasRenderingContext2D, camX: number, camY: number, wid
   c.strokeStyle = 'rgba(206, 190, 126, .28)';
   c.lineWidth = 42;
   c.lineCap = 'round';
-  c.beginPath(); c.moveTo(100, 1220); c.bezierCurveTo(720, 1100, 1000, 1320, 1570, 1180); c.bezierCurveTo(2180, 1050, 2460, 1320, 3090, 1160); c.stroke();
-  c.beginPath(); c.moveTo(1580, 1200); c.bezierCurveTo(1500, 920, 1660, 740, 1580, 80); c.stroke();
+  c.beginPath(); c.moveTo(80, 1680); c.bezierCurveTo(930, 1490, 1450, 1750, 2200, 1600); c.bezierCurveTo(3000, 1410, 3760, 1730, 4710, 1510); c.stroke();
+  c.beginPath(); c.moveTo(2360, 100); c.bezierCurveTo(2200, 850, 2580, 1180, 2380, 1760); c.bezierCurveTo(2150, 2400, 2510, 2760, 2300, 3510); c.stroke();
+  c.beginPath(); c.moveTo(280, 400); c.bezierCurveTo(800, 580, 1140, 520, 1590, 790); c.stroke();
+  c.beginPath(); c.moveTo(3280, 220); c.bezierCurveTo(3500, 770, 3430, 1030, 3800, 1220); c.stroke();
   c.restore();
 }
 
@@ -156,6 +174,62 @@ function drawObstacle(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
   }
   const w = obstacle.w ?? 100;
   const h = obstacle.h ?? 80;
+  if (obstacle.kind === 'bush') {
+    const r = obstacle.r ?? 13;
+    c.fillStyle = 'rgba(24,65,31,.24)'; c.beginPath(); c.ellipse(obstacle.x + 2, obstacle.y + 5, r + 4, r * .72, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#2f7c3d'; c.beginPath(); c.arc(obstacle.x - 5, obstacle.y, r * .72, 0, Math.PI * 2); c.arc(obstacle.x + 5, obstacle.y - 2, r * .76, 0, Math.PI * 2); c.arc(obstacle.x, obstacle.y - 6, r * .66, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(153,219,100,.42)'; c.beginPath(); c.arc(obstacle.x - 4, obstacle.y - 5, 4, 0, Math.PI * 2); c.fill();
+    return;
+  }
+  if (obstacle.kind === 'lake') {
+    c.fillStyle = 'rgba(30, 63, 39, .24)'; roundRect(c, obstacle.x - 4, obstacle.y + 5, w + 8, h + 8, 26); c.fill();
+    c.fillStyle = '#d5c989'; roundRect(c, obstacle.x - 8, obstacle.y - 7, w + 16, h + 14, 30); c.fill();
+    c.fillStyle = '#4da9c5'; roundRect(c, obstacle.x, obstacle.y, w, h, 25); c.fill();
+    c.strokeStyle = 'rgba(220,248,240,.55)'; c.lineWidth = 3;
+    for (let i = 0; i < 3; i += 1) { c.beginPath(); c.ellipse(obstacle.x + w * (.25 + i * .22), obstacle.y + h * (.3 + (i % 2) * .32), 24, 6, -.1, 0, Math.PI * 2); c.stroke(); }
+    return;
+  }
+  if (obstacle.kind === 'warehouse') {
+    c.fillStyle = 'rgba(20,43,34,.25)'; c.fillRect(obstacle.x + 8, obstacle.y + 10, w, h);
+    c.fillStyle = '#737e7c'; c.fillRect(obstacle.x, obstacle.y, w, h);
+    c.fillStyle = '#a8b0a5'; c.fillRect(obstacle.x + 8, obstacle.y + 8, w - 16, h - 16);
+    c.fillStyle = '#596664'; c.fillRect(obstacle.x + w * .35, obstacle.y + h - 48, w * .3, 48);
+    c.strokeStyle = '#465452'; c.lineWidth = 4; c.strokeRect(obstacle.x, obstacle.y, w, h);
+    c.strokeStyle = 'rgba(255,255,255,.22)'; c.lineWidth = 2;
+    for (let i = 1; i < 5; i += 1) { c.beginPath(); c.moveTo(obstacle.x + (w / 5) * i, obstacle.y + 8); c.lineTo(obstacle.x + (w / 5) * i, obstacle.y + h - 8); c.stroke(); }
+    return;
+  }
+  if (obstacle.kind === 'tower') {
+    c.fillStyle = 'rgba(23,43,34,.25)'; c.beginPath(); c.ellipse(obstacle.x + w / 2 + 4, obstacle.y + h / 2 + 7, w * .56, h * .48, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#9d9b89'; c.beginPath(); c.arc(obstacle.x + w / 2, obstacle.y + h / 2, Math.min(w, h) * .48, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#6c7169'; c.lineWidth = 4; c.stroke();
+    c.fillStyle = '#555f59'; c.beginPath(); c.arc(obstacle.x + w / 2, obstacle.y + h / 2, Math.min(w, h) * .25, 0, Math.PI * 2); c.fill();
+    return;
+  }
+  if (obstacle.kind === 'ruins') {
+    c.fillStyle = 'rgba(30,43,32,.22)'; c.fillRect(obstacle.x + 6, obstacle.y + 7, w, h);
+    c.fillStyle = '#8c9183'; c.fillRect(obstacle.x, obstacle.y, w * .42, h * .34); c.fillRect(obstacle.x + w * .56, obstacle.y + h * .08, w * .4, h * .3);
+    c.fillRect(obstacle.x + w * .12, obstacle.y + h * .55, w * .26, h * .36); c.fillRect(obstacle.x + w * .58, obstacle.y + h * .58, w * .32, h * .34);
+    c.strokeStyle = '#646e63'; c.lineWidth = 3; c.strokeRect(obstacle.x, obstacle.y, w * .42, h * .34); c.strokeRect(obstacle.x + w * .56, obstacle.y + h * .08, w * .4, h * .3);
+    return;
+  }
+  if (obstacle.kind === 'farm') {
+    c.fillStyle = 'rgba(44,48,25,.25)'; c.fillRect(obstacle.x + 5, obstacle.y + 7, w, h);
+    c.fillStyle = '#ad8f54'; c.fillRect(obstacle.x, obstacle.y, w, h);
+    c.strokeStyle = '#79653d'; c.lineWidth = 3;
+    for (let row = 1; row < 7; row += 1) { c.beginPath(); c.moveTo(obstacle.x + 8, obstacle.y + row * h / 7); c.lineTo(obstacle.x + w - 8, obstacle.y + row * h / 7); c.stroke(); }
+    c.fillStyle = '#8b4935'; c.fillRect(obstacle.x + w * .62, obstacle.y + h * .26, w * .27, h * .36);
+    c.fillStyle = '#c6a57d'; c.fillRect(obstacle.x + w * .66, obstacle.y + h * .3, w * .19, h * .32);
+    c.strokeStyle = '#6f5538'; c.strokeRect(obstacle.x, obstacle.y, w, h);
+    return;
+  }
+  if (obstacle.kind === 'crate') {
+    c.fillStyle = 'rgba(27,43,27,.26)'; c.fillRect(obstacle.x + 4, obstacle.y + 5, w, h);
+    c.fillStyle = '#9d683a'; c.fillRect(obstacle.x, obstacle.y, w, h);
+    c.strokeStyle = '#644126'; c.lineWidth = 3; c.strokeRect(obstacle.x, obstacle.y, w, h);
+    c.beginPath(); c.moveTo(obstacle.x + 4, obstacle.y + 4); c.lineTo(obstacle.x + w - 4, obstacle.y + h - 4); c.moveTo(obstacle.x + w - 4, obstacle.y + 4); c.lineTo(obstacle.x + 4, obstacle.y + h - 4); c.stroke();
+    return;
+  }
   c.fillStyle = 'rgba(22,55,32,.22)'; c.fillRect(obstacle.x + 8, obstacle.y + 9, w, h);
   c.fillStyle = '#d5c8a5'; c.fillRect(obstacle.x, obstacle.y, w, h);
   c.fillStyle = '#baad8a'; c.fillRect(obstacle.x + 8, obstacle.y + 8, w - 16, h - 16);
@@ -212,14 +286,16 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
     c.restore();
     return;
   }
-  c.fillStyle = 'rgba(26,51,30,.28)'; c.beginPath(); c.ellipse(player.x + 2, player.y + 7, 14, 9, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = 'rgba(26,51,30,.28)'; c.beginPath(); c.ellipse(player.x + 1, player.y + 7, 14, 8, 0, 0, Math.PI * 2); c.fill();
   c.save(); c.translate(player.x, player.y); c.rotate(player.aim);
-  c.fillStyle = '#343c40'; roundRect(c, 1, -5, 24, 8, 2); c.fill();
-  c.fillStyle = '#a8b0ad'; c.fillRect(15, -3, 11, 3);
-  c.fillStyle = colorForId(player.id); roundRect(c, -10, -11, 20, 23, 6); c.fill();
+  // The character's forward direction is +X; rotating by aim makes the face and weapon track the mouse.
+  c.fillStyle = '#343c40'; roundRect(c, 2, -3, 23, 6, 2); c.fill();
+  c.fillStyle = '#a8b0ad'; c.fillRect(17, -2, 11, 3);
+  c.fillStyle = colorForPlayer(player); roundRect(c, -10, -8, 17, 16, 5); c.fill();
   c.strokeStyle = player.id === localId ? '#fff5b8' : 'rgba(29,41,33,.8)'; c.lineWidth = player.id === localId ? 3 : 2; c.stroke();
-  c.fillStyle = '#ecc59b'; c.beginPath(); c.arc(1, -9, 5, 0, Math.PI * 2); c.fill();
-  c.fillStyle = '#343b35'; c.fillRect(-8, 7, 6, 5); c.fillRect(3, 7, 6, 5);
+  c.fillStyle = '#ecc59b'; c.beginPath(); c.arc(7, 0, 4.6, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#343b35'; c.fillRect(-7, -7, 5, 5); c.fillRect(-7, 2, 5, 5);
+  c.fillStyle = '#e9c6a0'; c.fillRect(1, -6, 8, 3); c.fillRect(1, 3, 8, 3);
   c.restore();
   c.textAlign = 'center'; c.textBaseline = 'bottom'; c.font = player.id === localId ? 'bold 12px system-ui' : '11px system-ui';
   c.fillStyle = 'rgba(20,37,25,.72)'; c.fillText(player.name || 'Player', player.x + 1, player.y - 20 + 1);
@@ -255,7 +331,7 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
   c.beginPath(); c.ellipse(x + state.storm.x / WORLD_W * mw, y + state.storm.y / WORLD_H * mh, state.storm.radius / WORLD_W * mw, state.storm.radius / WORLD_H * mh, 0, 0, Math.PI * 2); c.stroke();
   for (const player of Object.values(state.players)) {
     if (player.deadFrames > 0) continue;
-    c.fillStyle = player.id === localId ? '#fff59a' : '#f16c61';
+    c.fillStyle = colorForPlayer(player);
     c.beginPath(); c.arc(x + player.x / WORLD_W * mw, y + player.y / WORLD_H * mh, player.id === localId ? 3.5 : 2.4, 0, Math.PI * 2); c.fill();
   }
   c.fillStyle = '#edf5e6'; c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP', x + 2, y + mh + 5);
@@ -301,10 +377,10 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
   c.fillStyle = '#85532f'; c.fillRect(width - 102, height - 60, 15, 5); c.fillRect(width - 83, height - 60, 15, 5); c.fillRect(width - 64, height - 60, 15, 5);
 
   const aliveCount = Object.values(state.players).filter((p) => p.deadFrames === 0).length;
-  const seconds = Math.max(0, Math.ceil((900 - state.frame) / 20));
-  const stormText = state.frame < 900 ? `STORM IN ${seconds}s` : 'STORM ACTIVE';
+  const seconds = Math.max(0, Math.ceil((600 - state.roundFrame) / 20));
+  const stormText = state.roundFrame < 600 ? `STORM IN ${seconds}s` : 'STORM ACTIVE';
   c.fillStyle = 'rgba(15,31,22,.82)'; roundRect(c, width / 2 - 76, 17, 152, 31, 7); c.fill();
-  c.fillStyle = state.frame < 900 ? '#f5e9ad' : '#9dd5ff'; c.font = 'bold 11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(stormText, width / 2, 28);
+  c.fillStyle = state.roundFrame < 600 ? '#f5e9ad' : '#9dd5ff'; c.font = 'bold 11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(stormText, width / 2, 28);
   c.fillStyle = '#f1f4e8'; c.font = '9px system-ui'; c.fillText(`${aliveCount} IN MATCH`, width / 2, 40);
 
   if (player.deadFrames > 0) {
@@ -312,6 +388,19 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
     c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '900 28px system-ui'; c.fillText('ELIMINATED', width / 2, height / 2 - 10);
     c.font = 'bold 14px system-ui'; c.fillStyle = '#f6d568'; c.fillText(`Respawning in ${Math.ceil(player.deadFrames / 20)}…`, width / 2, height / 2 + 24);
   }
+}
+
+function drawPhaseMessage(c: CanvasRenderingContext2D, width: number, height: number, title: string, subtitle: string): void {
+  c.fillStyle = 'rgba(8, 20, 12, .48)'; c.fillRect(0, 0, width, height);
+  const cardW = Math.min(520, width - 36);
+  const cardH = 132;
+  const x = (width - cardW) / 2;
+  const y = (height - cardH) / 2;
+  c.fillStyle = 'rgba(15, 31, 22, .94)'; roundRect(c, x, y, cardW, cardH, 16); c.fill();
+  c.strokeStyle = 'rgba(243, 201, 67, .75)'; c.lineWidth = 2; c.stroke();
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillStyle = '#f3d15a'; c.font = '900 25px system-ui'; c.fillText(title, width / 2, y + 47);
+  c.fillStyle = '#e4ecde'; c.font = '600 13px system-ui'; c.fillText(subtitle, width / 2, y + 86, cardW - 28);
 }
 
 function draw(state: GameState, playerId: string): void {
@@ -340,40 +429,192 @@ function draw(state: GameState, playerId: string): void {
   ctx!.restore();
 
   drawMinimap(ctx!, state, playerId, width);
-  drawHud(ctx!, state, player, width, height);
-  if (player && player.deadFrames === 0) {
-    let nearby = '';
-    for (const chest of state.chests ?? []) {
-      if ((player.x - chest.x) ** 2 + (player.y - chest.y) ** 2 < 56 ** 2) { nearby = 'E  OPEN CHEST'; break; }
-    }
-    if (!nearby) {
-      for (const item of state.loot ?? []) {
-        if ((player.x - item.x) ** 2 + (player.y - item.y) ** 2 < 54 ** 2) { nearby = `E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; break; }
+  if (state.phase === 'playing') {
+    drawHud(ctx!, state, player, width, height);
+    if (player && player.deadFrames === 0) {
+      let nearby = '';
+      for (const chest of state.chests ?? []) {
+        if ((player.x - chest.x) ** 2 + (player.y - chest.y) ** 2 < 56 ** 2) { nearby = 'E  OPEN CHEST'; break; }
+      }
+      if (!nearby) {
+        for (const item of state.loot ?? []) {
+          if ((player.x - item.x) ** 2 + (player.y - item.y) ** 2 < 54 ** 2) { nearby = `E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; break; }
+        }
+      }
+      if (nearby) {
+        ctx!.fillStyle = 'rgba(12,25,18,.82)'; roundRect(ctx!, width / 2 - 105, height / 2 + 46, 210, 27, 6); ctx!.fill();
+        ctx!.fillStyle = '#fff5bf'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.font = 'bold 11px system-ui'; ctx!.fillText(nearby, width / 2, height / 2 + 59);
       }
     }
-    if (nearby) {
-      ctx!.fillStyle = 'rgba(12,25,18,.82)'; roundRect(ctx!, width / 2 - 105, height / 2 + 46, 210, 27, 6); ctx!.fill();
-      ctx!.fillStyle = '#fff5bf'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.font = 'bold 11px system-ui'; ctx!.fillText(nearby, width / 2, height / 2 + 59);
-    }
+    ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 216, height - 22, 432, 16, 5); ctx!.fill();
+    ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
+    ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS', width / 2, height - 14);
+  } else if (state.phase === 'waiting') {
+    const count = Object.keys(state.players ?? {}).length;
+    drawPhaseMessage(ctx!, width, height, 'WAITING FOR PLAYERS...', `${count}/3 players connected • The match starts when 3 players join`);
+  } else {
+    const timeLeft = Math.max(0, Math.ceil((200 - (state.frame - state.phaseFrame)) / 20));
+    drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `Next round starts soon${timeLeft > 0 ? ` • ${timeLeft}s` : ''} • Player colors change each new round`);
   }
-
-  ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 216, height - 22, 432, 16, 5); ctx!.fill();
-  ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
-  ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS', width / 2, height - 14);
 }
 
-async function start(): Promise<void> {
-  const game = await playInWorker({ input: getInput });
-  if (statusElement) statusElement.textContent = 'Connected • WASD to move • Mouse to aim and fire • E to loot';
-  game.onFrame(({ state, self }) => {
-    const merged = mergeSelf(state, self, 'players', game.player) as GameState;
-    draw(merged, game.player);
+type RegionInfo = { id: string; name: string };
+type RoomInfo = { name: string; label?: string; players: number; maxPlayers: number; full: boolean; region: string | null; versionLabel?: string };
+let currentGame: Awaited<ReturnType<typeof playInWorker>> | null = null;
+let initialMenu = false;
+
+function setMenuVisibility(open: boolean): void {
+  if (serverMenu) serverMenu.hidden = !open;
+}
+
+function setMenuMessage(message: string): void {
+  if (menuStatus) menuStatus.textContent = message;
+}
+
+function addMenuButton(label: string, className: string, action: () => void | Promise<void>, disabled = false): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.textContent = label;
+  button.disabled = disabled;
+  button.addEventListener('click', () => { void action(); });
+  return button;
+}
+
+async function connectToRoom(mode: 'quick' | 'room' | 'region' | 'new', target?: RoomInfo | RegionInfo): Promise<void> {
+  setMenuMessage('Connecting to server…');
+  try {
+    if (initialMenu) {
+      if (mode === 'quick') await joinRoom();
+      else if (mode === 'room' && target) await joinRoom((target as RoomInfo).name);
+      else if (mode === 'region' && target) await joinRoom('region', { region: (target as RegionInfo).id });
+      else if (mode === 'new' && target) await joinRoom('new', { region: (target as RegionInfo).id });
+      initialMenu = false;
+      setMenuVisibility(false);
+      await startGame();
+    } else {
+      if (mode === 'room' && target) switchRoom((target as RoomInfo).name, { onFailed: (why: string) => setMenuMessage(`Could not switch server: ${why}`) });
+      else if (mode === 'region' && target) switchRoom('region', { region: (target as RegionInfo).id, onFailed: (why: string) => setMenuMessage(`Could not switch server: ${why}`) });
+      else if (mode === 'new' && target) switchRoom('new', { region: (target as RegionInfo).id, onFailed: (why: string) => setMenuMessage(`Could not start server: ${why}`) });
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    setMenuMessage(`Could not join server: ${message}`);
+  }
+}
+
+async function refreshServerList(): Promise<void> {
+  if (!serverList) return;
+  serverList.replaceChildren();
+  setMenuMessage('Loading available modd.io servers…');
+  try {
+    const data = await pageRooms() as { current: string | null; region: string | null; regions: RegionInfo[]; rooms: RoomInfo[] };
+    const regions = data.regions ?? [];
+    const rooms = data.rooms ?? [];
+    let serverCount = 0;
+
+    for (const region of regions) {
+      const section = document.createElement('section');
+      section.className = 'server-region';
+      const header = document.createElement('div');
+      header.className = 'server-region-heading';
+      const title = document.createElement('h3');
+      title.textContent = region.name;
+      const regionActions = document.createElement('div');
+      regionActions.className = 'region-actions';
+      regionActions.append(
+        addMenuButton('Join best', 'small-button', () => connectToRoom('region', region)),
+        addMenuButton('New server', 'small-button secondary', () => connectToRoom('new', region)),
+      );
+      header.append(title, regionActions);
+      section.append(header);
+
+      const regionalRooms = rooms.filter((room) => room.region === region.id);
+      if (!regionalRooms.length) {
+        const empty = document.createElement('p');
+        empty.className = 'empty-region';
+        empty.textContent = 'No open room listed yet. Start a new server in this region.';
+        section.append(empty);
+      }
+      regionalRooms.forEach((room, index) => {
+        serverCount += 1;
+        const label = `${region.name} ${index + 1}`;
+        const current = data.current === room.name;
+        const button = addMenuButton(`${label}  ·  ${room.players}/${room.maxPlayers}${current ? '  ·  CURRENT' : room.full ? '  ·  FULL' : ''}`, `server-button${current ? ' current' : ''}`, () => connectToRoom('room', room), room.full && !current);
+        section.append(button);
+      });
+      serverList.append(section);
+    }
+
+    const unknownRooms = rooms.filter((room) => !room.region || !regions.some((region) => region.id === room.region));
+    if (unknownRooms.length) {
+      const section = document.createElement('section');
+      section.className = 'server-region';
+      const title = document.createElement('h3');
+      title.textContent = 'Other / Development server';
+      section.append(title);
+      unknownRooms.forEach((room, index) => {
+        serverCount += 1;
+        const button = addMenuButton(`${room.label || `Server ${index + 1}`}  ·  ${room.players}/${room.maxPlayers}`, `server-button${data.current === room.name ? ' current' : ''}`, () => connectToRoom('room', room), room.full && data.current !== room.name);
+        section.append(button);
+      });
+      serverList.append(section);
+    }
+    setMenuMessage(`${serverCount} available room${serverCount === 1 ? '' : 's'} listed across ${regions.length} modd.io regions. The list only shows servers for Fortmodd.`);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    setMenuMessage(`Could not load servers: ${message}`);
+  }
+}
+
+async function showServerMenu(fromStart: boolean): Promise<void> {
+  if (!serverMenu) return;
+  const firstScreen = fromStart && !currentGame;
+  quickPlayButton && (quickPlayButton.hidden = !firstScreen);
+  returnMatchButton && (returnMatchButton.hidden = firstScreen);
+  if (menuDescription) menuDescription.textContent = firstScreen
+    ? 'Choose a region or join a live Fortmodd server. Matches begin when at least 3 players are connected.'
+    : 'Browse the available Fortmodd rooms and switch regions without leaving the game.';
+  setMenuVisibility(true);
+  await refreshServerList();
+}
+
+async function startGame(): Promise<void> {
+  if (currentGame) return;
+  currentGame = await playInWorker({ input: getInput });
+  if (menuToggleButton) menuToggleButton.hidden = false;
+  setMenuVisibility(false);
+  currentGame.onFrame(({ state, self }) => {
+    const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
+    draw(merged, currentGame!.player);
   });
 }
 
-void start().catch((error: unknown) => {
+if (quickPlayButton) quickPlayButton.addEventListener('click', () => { void connectToRoom('quick'); });
+if (returnMatchButton) returnMatchButton.addEventListener('click', () => setMenuVisibility(false));
+if (refreshServersButton) refreshServersButton.addEventListener('click', () => { void refreshServerList(); });
+if (menuToggleButton) menuToggleButton.addEventListener('click', () => { void showServerMenu(false); });
+window.addEventListener('keydown', (event: KeyboardEvent) => {
+  if (event.key !== 'Escape') return;
+  if (!serverMenu?.hidden) {
+    if (currentGame) setMenuVisibility(false);
+    return;
+  }
+  if (currentGame) void showServerMenu(false);
+});
+
+async function boot(): Promise<void> {
+  initialMenu = await atMenu();
+  if (initialMenu) {
+    await showServerMenu(true);
+  } else {
+    await startGame();
+  }
+}
+
+void boot().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
-  if (statusElement) statusElement.textContent = `Unable to start Fortmodd: ${message}`;
+  setMenuMessage(`Unable to start Fortmodd: ${message}`);
   ctx!.save();
   ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx!.fillStyle = '#183522'; ctx!.fillRect(0, 0, canvas!.clientWidth, canvas!.clientHeight);

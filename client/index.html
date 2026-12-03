@@ -11,8 +11,21 @@
     <main id="app">
       <canvas id="game" aria-label="Fortmodd 2D battle royale"></canvas>
       <div class="brand"><span class="brand-mark">F</span><span><strong>FORTMODD</strong><small>2D BATTLE ROYALE</small></span></div>
-      <div id="status" class="status">Connecting to match…</div>
-      <div class="corner-note">BUILD • LOOT • SURVIVE</div>
+      <button id="open-menu" class="menu-toggle" type="button" hidden>MENU ☰</button>
+      <div id="server-menu" class="menu-overlay" hidden>
+        <section class="menu-panel" aria-label="Fortmodd server menu">
+          <div class="menu-heading"><span class="brand-mark large">F</span><div><h1>FORTMODD</h1><p>2D BATTLE ROYALE</p></div></div>
+          <p id="menu-description" class="menu-description">Choose a region or join a live Fortmodd server.</p>
+          <div class="menu-primary-actions">
+            <button id="quick-play" class="primary-button" type="button">QUICK PLAY</button>
+            <button id="return-match" class="secondary-button" type="button" hidden>RETURN TO MATCH</button>
+            <button id="refresh-servers" class="secondary-button" type="button">REFRESH SERVERS</button>
+          </div>
+          <div id="menu-status" class="menu-status" role="status">Loading available modd.io servers…</div>
+          <div id="server-list" class="server-list"></div>
+          <div class="menu-footer">The room is waiting for at least 3 players before a match starts.</div>
+        </section>
+      </div>
     </main>
     <script type="module" src="./main.js"></script>
   </body>
