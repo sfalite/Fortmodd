@@ -9,6 +9,7 @@ const RESPAWN_FRAMES = 100;
 const STORM_START_FRAME = 600; // 30 seconds into each round
 const ROUND_DURATION_FRAMES = 7200; // 6 minutes per round
 const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
+const MATCH_COUNTDOWN_FRAMES = 200; // 10-second countdown before the first match
 const PLAYER_COLOR_COUNT = 32;
 const BOT_DEFINITIONS = [
   { id: 'bot_starta', name: 'Starta' },
@@ -56,7 +57,7 @@ type FortmoddState = {
   frame: number;
   roundFrame: number;
   round: number;
-  phase: 'waiting' | 'playing' | 'intermission';
+  phase: 'waiting' | 'countdown' | 'playing' | 'intermission';
   phaseFrame: number;
 };
 
@@ -499,7 +500,8 @@ function equipLoot(player: Player, loot: Loot): boolean {
 function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   // Pick the closest usable target, so a nearby floor item is not blocked by a more distant chest.
   let nearestChestIndex = -1;
-  let nearestChestDist = 64 * 64;
+  // Generous 112-unit reach makes interaction reliable without requiring pixel-perfect positioning.
+  let nearestChestDist = 112 * 112;
   for (let i = 0; i < state.chests.length; i += 1) {
     const chest = state.chests[i];
     const d = distanceSquared(player.x, player.y, chest.x, chest.y);
@@ -510,7 +512,7 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   }
 
   let nearestLootIndex = -1;
-  let nearestLootDist = 64 * 64;
+  let nearestLootDist = 112 * 112;
   for (let i = 0; i < state.loot.length; i += 1) {
     const loot = state.loot[i];
     const d = distanceSquared(player.x, player.y, loot.x, loot.y);
@@ -677,7 +679,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '5',
+  version: '6',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -755,8 +757,24 @@ export default defineSim({
 
     if (state.phase === 'waiting') {
       state.roundFrame = 0;
-      if (playerCount >= 3) startRound(state, ctx);
-      else return;
+      if (playerCount >= 3) {
+        state.phase = 'countdown';
+        state.phaseFrame = ctx.frame;
+      }
+      return;
+    }
+
+    if (state.phase === 'countdown') {
+      state.roundFrame = 0;
+      if (playerCount < 3) {
+        state.phase = 'waiting';
+        state.phaseFrame = ctx.frame;
+        return;
+      }
+      if (ctx.frame - state.phaseFrame >= MATCH_COUNTDOWN_FRAMES) {
+        startRound(state, ctx);
+      }
+      return;
     }
 
     if (state.phase === 'intermission') {
