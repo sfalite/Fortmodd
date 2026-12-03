@@ -25,7 +25,7 @@ type Loot = { id: string; x: number; y: number; type: 'rifle' | 'shotgun' | 'shi
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type Player = {
-  id: string; name: string; x: number; y: number; aim: number;
+  id: string; name: string; isBot: boolean; x: number; y: number; aim: number;
   moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean;
   slot1: boolean; slot2: boolean; slot3: boolean;
   prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
@@ -201,6 +201,185 @@ function chooseColorIndex(state: FortmoddState, id: string): number {
   let hash = 0;
   for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
   return hash % PLAYER_COLOR_COUNT;
+}
+
+function humanPlayerCount(state: FortmoddState): number {
+  return Object.keys(state.players).filter((id) => !state.players[id].isBot).length;
+}
+
+function desiredBotCount(humans: number): number {
+  if (humans === 1) return 10;
+  if (humans === 2) return 5;
+  return 0;
+}
+
+function makePlayer(state: FortmoddState, id: string, name: string, isBot: boolean, ctx: any): Player {
+  const spawn = findSpawn(state, ctx, id);
+  return {
+    id,
+    name,
+    isBot,
+    x: spawn.x,
+    y: spawn.y,
+    aim: 0,
+    moveX: 0,
+    moveY: 0,
+    fire: false,
+    build: false,
+    pickup: false,
+    reloadRequest: false,
+    slot1: false,
+    slot2: false,
+    slot3: false,
+    prevBuild: false,
+    prevPickup: false,
+    prevReload: false,
+    prevSlot1: false,
+    prevSlot2: false,
+    prevSlot3: false,
+    health: 100,
+    shield: 0,
+    deadFrames: 0,
+    kills: 0,
+    deaths: 0,
+    colorIndex: chooseColorIndex(state, id),
+    wood: 50,
+    weapons: [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null],
+    activeSlot: 0,
+    cooldown: 0,
+    reloadFrames: 0,
+    reloading: false,
+  };
+}
+
+function syncBots(state: FortmoddState, ctx: any): void {
+  const desired = desiredBotCount(humanPlayerCount(state));
+  const desiredIds: string[] = [];
+  for (let index = 1; index <= desired; index += 1) {
+    desiredIds.push(`bot_${String(index).padStart(2, '0')}`);
+  }
+
+  const currentBotIds = Object.keys(state.players).filter((id) => state.players[id].isBot).sort();
+  for (const id of currentBotIds) {
+    if (!desiredIds.includes(id)) delete state.players[id];
+  }
+
+  for (let index = 0; index < desiredIds.length; index += 1) {
+    const id = desiredIds[index];
+    if (!state.players[id]) {
+      state.players[id] = makePlayer(state, id, `Bot ${String(index + 1).padStart(2, '0')}`, true, ctx);
+    }
+  }
+}
+
+function updateBotInputs(state: FortmoddState, ctx: any): void {
+  const ids = Object.keys(state.players).sort();
+  for (let index = 0; index < ids.length; index += 1) {
+    const id = ids[index];
+    const bot = state.players[id];
+    if (!bot.isBot) continue;
+    if (bot.deadFrames > 0 || state.phase !== 'playing') {
+      bot.moveX = 0;
+      bot.moveY = 0;
+      bot.fire = false;
+      bot.pickup = false;
+      bot.build = false;
+      bot.reloadRequest = false;
+      continue;
+    }
+
+    let targetPlayer: Player | null = null;
+    let targetDistance = Number.POSITIVE_INFINITY;
+    for (const otherId of ids) {
+      if (otherId === id) continue;
+      const other = state.players[otherId];
+      if (other.deadFrames > 0) continue;
+      const d = distanceSquared(bot.x, bot.y, other.x, other.y);
+      if (d < targetDistance) {
+        targetDistance = d;
+        targetPlayer = other;
+      }
+    }
+
+    const weapon = activeWeapon(bot);
+    const hasBetterWeapon = bot.weapons.some((item) => item && item.type !== 'pistol');
+    const shouldFight = !!targetPlayer && (
+      targetDistance < 520 * 520 ||
+      hasBetterWeapon ||
+      state.chests.length === 0
+    );
+
+    bot.pickup = false;
+    bot.build = false;
+    bot.reloadRequest = false;
+    if (shouldFight && targetPlayer) {
+      const dx = targetPlayer.x - bot.x;
+      const dy = targetPlayer.y - bot.y;
+      const distance = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+      bot.aim = Math.atan2(dy, dx);
+      bot.fire = distance < 560;
+
+      if (distance > 220) {
+        bot.moveX = dx / distance;
+        bot.moveY = dy / distance;
+      } else if (distance < 115) {
+        const strafe = ((ctx.frame + index * 13) % 80) < 40 ? 1 : -1;
+        bot.moveX = (-dx / distance) + (-dy / distance) * strafe * 0.65;
+        bot.moveY = (-dy / distance) + (dx / distance) * strafe * 0.65;
+      } else {
+        const strafe = ((ctx.frame + index * 13) % 90) < 45 ? 1 : -1;
+        bot.moveX = (-dy / distance) * strafe;
+        bot.moveY = (dx / distance) * strafe;
+      }
+      const moveLength = Math.sqrt(bot.moveX * bot.moveX + bot.moveY * bot.moveY);
+      if (moveLength > 1) {
+        bot.moveX /= moveLength;
+        bot.moveY /= moveLength;
+      }
+      continue;
+    }
+
+    bot.fire = false;
+    let targetX = WORLD_W / 2;
+    let targetY = WORLD_H / 2;
+    let targetKind: 'chest' | 'loot' | 'center' = 'center';
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    for (const chest of state.chests) {
+      const d = distanceSquared(bot.x, bot.y, chest.x, chest.y);
+      if (d < nearestDistance) {
+        nearestDistance = d;
+        targetX = chest.x;
+        targetY = chest.y;
+        targetKind = 'chest';
+      }
+    }
+    for (const item of state.loot) {
+      const d = distanceSquared(bot.x, bot.y, item.x, item.y);
+      if (d < nearestDistance) {
+        nearestDistance = d;
+        targetX = item.x;
+        targetY = item.y;
+        targetKind = 'loot';
+      }
+    }
+
+    const dx = targetX - bot.x;
+    const dy = targetY - bot.y;
+    const distance = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+    bot.aim = Math.atan2(dy, dx);
+    const interactDistance = targetKind === 'chest' ? 48 : targetKind === 'loot' ? 42 : 0;
+    if (targetKind !== 'center' && distance <= interactDistance) {
+      // A one-frame pulse keeps bots able to interact with successive items.
+      bot.pickup = (ctx.frame + index) % 8 === 0;
+      bot.moveX = 0;
+      bot.moveY = 0;
+    } else {
+      bot.moveX = dx / distance;
+      bot.moveY = dy / distance;
+    }
+
+    if (weapon && weapon.ammo === 0 && weapon.reserve > 0) bot.reloadRequest = (ctx.frame + index) % 30 === 0;
+  }
 }
 
 function startRound(state: FortmoddState, ctx: any): void {
@@ -472,7 +651,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '2',
+  version: '3',
   tickRate: 20,
   maxPlayers: 32,
   input: {
@@ -501,45 +680,19 @@ export default defineSim({
   },
 
   join(state: FortmoddState, id: string, ctx, info) {
-    const spawn = findSpawn(state, ctx, id);
-    state.players[id] = {
-      id,
-      name: (info.name || 'Player').slice(0, 18),
-      x: spawn.x,
-      y: spawn.y,
-      aim: 0,
-      moveX: 0,
-      moveY: 0,
-      fire: false,
-      build: false,
-      pickup: false,
-      reloadRequest: false,
-      slot1: false,
-      slot2: false,
-      slot3: false,
-      prevBuild: false,
-      prevPickup: false,
-      prevReload: false,
-      prevSlot1: false,
-      prevSlot2: false,
-      prevSlot3: false,
-      health: 100,
-      shield: 0,
-      deadFrames: 0,
-      kills: 0,
-      deaths: 0,
-      colorIndex: chooseColorIndex(state, id),
-      wood: 50,
-      weapons: [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null],
-      activeSlot: 0,
-      cooldown: 0,
-      reloadFrames: 0,
-      reloading: false,
-    };
+    state.players[id] = makePlayer(state, id, (info.name || 'Player').slice(0, 18), false, ctx);
+    syncBots(state, ctx);
   },
 
-  leave(state: FortmoddState, id: string) {
+  leave(state: FortmoddState, id: string, ctx) {
     delete state.players[id];
+    syncBots(state, ctx);
+    if (humanPlayerCount(state) === 0) {
+      state.phase = 'waiting';
+      state.phaseFrame = ctx.frame;
+      state.roundFrame = 0;
+      state.bullets = [];
+    }
   },
 
   onInput(state: FortmoddState, id: string, input) {
@@ -559,8 +712,18 @@ export default defineSim({
 
   step(state: FortmoddState, ctx) {
     state.frame = ctx.frame;
+    syncBots(state, ctx);
+    const humans = humanPlayerCount(state);
     const playerIds = Object.keys(state.players).sort();
     const playerCount = playerIds.length;
+
+    if (humans === 0) {
+      state.phase = 'waiting';
+      state.phaseFrame = ctx.frame;
+      state.roundFrame = 0;
+      state.bullets = [];
+      return;
+    }
 
     if (state.phase === 'waiting') {
       state.roundFrame = 0;
@@ -595,6 +758,7 @@ export default defineSim({
       return;
     }
 
+    updateBotInputs(state, ctx);
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
     state.storm.radius = Math.max(170, 2340 - ticksAfterStart * 0.28);
 

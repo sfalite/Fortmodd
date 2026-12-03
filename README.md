@@ -6,7 +6,7 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 
 - A larger 4,800 × 3,600 top-down map with villages, warehouses, towers, ruins, a farm, lakes, crates, roads, grass zones, trees, bushes, rocks, and 74 randomized chests.
 - A main menu that lists Fortmodd rooms in modd.io's available regions (North America, South America, Europe, and Asia), with quick-join, join-region, create-region-server, refresh, and in-game server switching.
-- A real waiting phase: the match cannot begin until at least 3 players are in the room. The centre of the screen displays **WAITING FOR PLAYERS...** while the room fills.
+- A waiting screen displays **WAITING FOR PLAYERS...**. Bots fill small rooms automatically: 10 bots with 1 human, 5 bots with 2 humans, and no bots with 3 or more humans.
 - Multiplayer movement and mouse aiming through modd.io's deterministic simulation. The character and weapon now point toward the mouse.
 - Pistol, assault rifle, shotgun, projectiles, damage, eliminations, and five-second respawns for continuous multiplayer testing.
 - Health and shield, medkits, ammo, wood, a shrinking storm, and wooden-wall building.
@@ -68,6 +68,10 @@ Publishing is not performed by this archive. The game still needs to be imported
 1. Download and extract `Fortmodd.zip`.
 2. Upload the **contents** of the `Fortmodd` folder to the root of your repository (so `moddio.json` and `sim.ts` are at the repository root, not buried in another nested folder).
 3. Import or connect that repository in modd.io.
-4. Test the draft with at least three players to verify that the waiting phase transitions into a match. Use the refresh button in the server menu to reload the current Fortmodd room list. If your modd.io game already has a slug, set the optional `"game"` field in `moddio.json` to that exact slug before publishing.
+4. Test with one human to check for 10 bots, two humans to check for 5 bots, and three or more humans to verify that bots are removed. Use the refresh button in the server menu to reload the current Fortmodd room list. If your modd.io game already has a slug, set the optional `"game"` field in `moddio.json` to that exact slug before publishing.
 
 The archive intentionally omits `node_modules`, generated build output, and login tokens.
+
+## Bots
+
+The simulation automatically maintains bot opponents according to the number of human players in a room: 10 bots for 1 human player, 5 bots for 2 human players, and no bots when 3 or more human players are connected. Bots move toward chests and loot, collect items, aim at nearby opponents, fire their weapons, and respawn using the same match rules as human players. Bot entities live in the deterministic simulation state and are removed when the room has no human players.
