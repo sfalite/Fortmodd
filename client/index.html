@@ -1,17 +1,19 @@
 <!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>blank (moddio dev)</title>
-  <style>
-    html, body { margin: 0; height: 100%; background: #101418; overflow: hidden; }
-    canvas { display: block; width: 100vw; height: 100vh; }
-  </style>
-</head>
-<body>
-  <canvas id="c"></canvas>
-  <!-- main.js is client/main.ts, bundled by moddio dev (on each request) and moddio publish. -->
-  <script type="module" src="main.js"></script>
-</body>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#173923" />
+    <title>Fortmodd</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="game" aria-label="Fortmodd 2D battle royale"></canvas>
+      <div class="brand"><span class="brand-mark">F</span><span><strong>FORTMODD</strong><small>2D BATTLE ROYALE</small></span></div>
+      <div id="status" class="status">Connecting to match…</div>
+      <div class="corner-note">BUILD • LOOT • SURVIVE</div>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
 </html>

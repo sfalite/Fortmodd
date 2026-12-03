@@ -1,29 +1,383 @@
-/**
- * The blank game's renderer: Canvas 2D. Each player is a dot; yours is blue. WASD, the arrow
- * keys or the touch stick to move.
- */
-import { canvas2d, controls, mergeSelf, playInWorker } from '@moddio/client/browser';
+import { controls, mergeSelf, playInWorker } from '@moddio/client/browser';
 
-const canvas = document.getElementById('c') as HTMLCanvasElement;
-const view = canvas2d(canvas);
-const input = controls(canvas);
-const W = 1000;
+const WORLD_W = 3200;
+const WORLD_H = 2400;
+const canvas = document.querySelector<HTMLCanvasElement>('#game');
+const statusElement = document.querySelector<HTMLDivElement>('#status');
+if (!canvas) throw new Error('Fortmodd could not find its canvas.');
+const ctx = canvas.getContext('2d');
+if (!ctx) throw new Error('Fortmodd could not create a 2D canvas context.');
 
-const game = await playInWorker({
-  input: () => { const [mx, my] = input.move(); return { move: [mx * 127, my * 127] }; },
+const keys = controls(canvas, {
+  buttons: [
+    { key: 'e', label: 'Loot' },
+    { key: 'q', label: 'Build' },
+    { key: 'r', label: 'Reload' },
+    { key: '1', label: 'Slot 1' },
+    { key: '2', label: 'Slot 2' },
+    { key: '3', label: 'Slot 3' },
+  ],
 });
-const player = game.player;
 
-game.onFrame(({ state, self }) => {
-  const ctx = view.begin('#101418');
-  const s = mergeSelf(state, self, 'players', player);
-  if (!s) return;
-  const k = Math.min(view.width, view.height) / W;
-  ctx.translate((view.width - W * k) / 2, (view.height - W * k) / 2);
-  ctx.scale(k, k);
-  ctx.strokeStyle = '#263238'; ctx.lineWidth = 4; ctx.strokeRect(0, 0, W, W);
-  for (const [id, p] of Object.entries(s.players) as [string, { x: number; y: number }][]) {
-    ctx.fillStyle = id === player ? '#4fc3f7' : '#b0bec5';
-    ctx.beginPath(); ctx.arc(p.x, p.y, 14, 0, Math.PI * 2); ctx.fill();
+let dpr = 1;
+
+function resizeCanvas(): void {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.max(320, canvas!.clientWidth || window.innerWidth);
+  const height = Math.max(240, canvas!.clientHeight || window.innerHeight);
+  canvas!.width = Math.round(width * dpr);
+  canvas!.height = Math.round(height * dpr);
+  ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function aimToU16(): number {
+  const dx = keys.mouse.x - (canvas!.clientWidth || window.innerWidth) / 2;
+  const dy = keys.mouse.y - (canvas!.clientHeight || window.innerHeight) / 2;
+  const angle = Math.atan2(dy, dx);
+  const turn = (angle / (Math.PI * 2) + 1) % 1;
+  return Math.max(0, Math.min(65535, Math.floor(turn * 65535)));
+}
+
+function getInput() {
+  const movement = keys.move();
+  return {
+    move: [Math.max(-127, Math.min(127, Math.round(movement[0] * 127))), Math.max(-127, Math.min(127, Math.round(movement[1] * 127)))] as [number, number],
+    aim: aimToU16(),
+    buttons: {
+      fire: keys.mouse.down,
+      build: keys.pressed('q'),
+      pickup: keys.pressed('e'),
+      reload: keys.pressed('r'),
+      slot1: keys.pressed('1'),
+      slot2: keys.pressed('2'),
+      slot3: keys.pressed('3'),
+    },
+  };
+}
+
+type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun'; ammo: number; reserve: number };
+type Player = {
+  id: string; name: string; x: number; y: number; aim: number; health: number; shield: number;
+  deadFrames: number; kills: number; deaths: number; wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
+  reloadFrames: number; reloading: boolean;
+};
+type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock'; x: number; y: number; w?: number; h?: number; r?: number };
+type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
+type Loot = { id: string; x: number; y: number; type: string; amount: number };
+type Chest = { id: string; x: number; y: number };
+type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
+type GameState = {
+  players: Record<string, Player>; obstacles: Obstacle[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[];
+  storm: { x: number; y: number; radius: number }; frame: number;
+};
+
+const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun' };
+const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a' };
+const lootLabels: Record<string, string> = { rifle: 'RIFLE', shotgun: 'SHOTGUN', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO' };
+
+function colorForId(id: string): string {
+  let hash = 7;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  const palette = ['#f1cb4c', '#ef7b5a', '#5db6e8', '#b88ceb', '#62cf9b', '#f08ac4', '#e5e8ee'];
+  return palette[hash % palette.length];
+}
+
+function tileHash(x: number, y: number): number {
+  let n = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return (n ^ (n >>> 16)) >>> 0;
+}
+
+function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + radius, y);
+  c.arcTo(x + w, y, x + w, y + h, radius);
+  c.arcTo(x + w, y + h, x, y + h, radius);
+  c.arcTo(x, y + h, x, y, radius);
+  c.arcTo(x, y, x + w, y, radius);
+  c.closePath();
+}
+
+function drawGround(c: CanvasRenderingContext2D, camX: number, camY: number, width: number, height: number, zoom: number): void {
+  c.fillStyle = '#70b957';
+  c.fillRect(0, 0, WORLD_W, WORLD_H);
+  const tile = 96;
+  const minX = Math.max(0, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
+  const maxX = Math.min(WORLD_W, camX + width / (2 * zoom) + tile);
+  const minY = Math.max(0, Math.floor((camY - height / (2 * zoom)) / tile) * tile);
+  const maxY = Math.min(WORLD_H, camY + height / (2 * zoom) + tile);
+  for (let x = minX; x < maxX; x += tile) {
+    for (let y = minY; y < maxY; y += tile) {
+      const n = tileHash(x / tile, y / tile) % 4;
+      c.fillStyle = ['rgba(48,123,56,.07)', 'rgba(202,230,112,.08)', 'rgba(38,111,57,.05)', 'rgba(240,244,161,.06)'][n];
+      c.fillRect(x, y, tile, tile);
+      const speck = tileHash(x / tile + 91, y / tile + 23);
+      c.fillStyle = 'rgba(43,103,48,.23)';
+      for (let dot = 0; dot < 3; dot += 1) {
+        const px = x + 14 + ((speck >>> (dot * 5)) % 65);
+        const py = y + 12 + ((speck >>> (dot * 4 + 3)) % 66);
+        c.fillRect(px, py, 3, 2);
+      }
+    }
   }
+  // Quiet trails add landmarks without requiring external image files.
+  c.save();
+  c.strokeStyle = 'rgba(206, 190, 126, .28)';
+  c.lineWidth = 42;
+  c.lineCap = 'round';
+  c.beginPath(); c.moveTo(100, 1220); c.bezierCurveTo(720, 1100, 1000, 1320, 1570, 1180); c.bezierCurveTo(2180, 1050, 2460, 1320, 3090, 1160); c.stroke();
+  c.beginPath(); c.moveTo(1580, 1200); c.bezierCurveTo(1500, 920, 1660, 740, 1580, 80); c.stroke();
+  c.restore();
+}
+
+function drawObstacle(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
+  if (obstacle.kind === 'tree') {
+    c.fillStyle = 'rgba(25, 71, 34, .24)';
+    c.beginPath(); c.ellipse(obstacle.x + 3, obstacle.y + 9, (obstacle.r ?? 20) + 5, (obstacle.r ?? 20) * .68, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#765238';
+    c.beginPath(); c.arc(obstacle.x, obstacle.y + 3, 7, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#236a3a';
+    c.beginPath(); c.arc(obstacle.x, obstacle.y - 4, (obstacle.r ?? 20) + 3, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#348749';
+    c.beginPath(); c.arc(obstacle.x - 5, obstacle.y - 8, (obstacle.r ?? 20) * .72, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(190,232,125,.20)';
+    c.beginPath(); c.arc(obstacle.x - 9, obstacle.y - 12, 6, 0, Math.PI * 2); c.fill();
+    return;
+  }
+  if (obstacle.kind === 'rock') {
+    const r = obstacle.r ?? 13;
+    c.fillStyle = 'rgba(23,62,34,.2)'; c.beginPath(); c.ellipse(obstacle.x + 3, obstacle.y + 6, r + 3, r * .72, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#818c88'; c.beginPath(); c.moveTo(obstacle.x - r, obstacle.y + 2); c.lineTo(obstacle.x - r * .55, obstacle.y - r); c.lineTo(obstacle.x + r * .48, obstacle.y - r * .8); c.lineTo(obstacle.x + r, obstacle.y + 2); c.lineTo(obstacle.x + r * .42, obstacle.y + r * .6); c.lineTo(obstacle.x - r * .65, obstacle.y + r * .55); c.closePath(); c.fill();
+    c.strokeStyle = 'rgba(255,255,255,.22)'; c.lineWidth = 2; c.stroke();
+    return;
+  }
+  const w = obstacle.w ?? 100;
+  const h = obstacle.h ?? 80;
+  c.fillStyle = 'rgba(22,55,32,.22)'; c.fillRect(obstacle.x + 8, obstacle.y + 9, w, h);
+  c.fillStyle = '#d5c8a5'; c.fillRect(obstacle.x, obstacle.y, w, h);
+  c.fillStyle = '#baad8a'; c.fillRect(obstacle.x + 8, obstacle.y + 8, w - 16, h - 16);
+  c.fillStyle = '#984c3d';
+  c.beginPath(); c.moveTo(obstacle.x - 8, obstacle.y + 5); c.lineTo(obstacle.x + w * .5, obstacle.y - 22); c.lineTo(obstacle.x + w + 8, obstacle.y + 5); c.closePath(); c.fill();
+  c.strokeStyle = '#733c34'; c.lineWidth = 4; c.stroke();
+  c.fillStyle = '#5b8ba0'; c.fillRect(obstacle.x + 18, obstacle.y + 22, 21, 20); c.fillRect(obstacle.x + w - 39, obstacle.y + 22, 21, 20);
+  c.strokeStyle = '#e8dfc7'; c.lineWidth = 3; c.strokeRect(obstacle.x + 18, obstacle.y + 22, 21, 20); c.strokeRect(obstacle.x + w - 39, obstacle.y + 22, 21, 20);
+  c.fillStyle = '#72553d'; c.fillRect(obstacle.x + w / 2 - 10, obstacle.y + h - 37, 20, 37);
+  c.strokeStyle = 'rgba(63,75,43,.55)'; c.lineWidth = 2; c.strokeRect(obstacle.x, obstacle.y, w, h);
+}
+
+function drawChest(c: CanvasRenderingContext2D, chest: Chest): void {
+  c.fillStyle = 'rgba(36,49,27,.25)'; c.fillRect(chest.x - 13, chest.y - 7, 29, 24);
+  c.fillStyle = '#8d522d'; c.fillRect(chest.x - 14, chest.y - 13, 28, 23);
+  c.fillStyle = '#c88739'; c.fillRect(chest.x - 14, chest.y - 13, 28, 7);
+  c.fillStyle = '#f5d768'; c.fillRect(chest.x - 3, chest.y - 13, 6, 23); c.fillRect(chest.x - 14, chest.y - 4, 28, 4);
+  c.strokeStyle = '#70401f'; c.lineWidth = 2; c.strokeRect(chest.x - 14, chest.y - 13, 28, 23);
+  c.fillStyle = '#fff2a2'; c.beginPath(); c.arc(chest.x, chest.y - 4, 3, 0, Math.PI * 2); c.fill();
+}
+
+function drawLoot(c: CanvasRenderingContext2D, item: Loot, frame: number): void {
+  const pulse = Math.sin(frame * .12 + item.x) * 2;
+  const color = lootColors[item.type] ?? '#fff';
+  c.fillStyle = 'rgba(29,47,28,.25)'; c.beginPath(); c.ellipse(item.x, item.y + 7, 15, 7, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = color; c.beginPath(); c.arc(item.x, item.y + pulse, 10, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#fff4d6'; c.lineWidth = 2; c.stroke();
+  c.fillStyle = '#29351e'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  const glyph = item.type === 'medkit' ? '+' : item.type === 'shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' ? 'A' : '✦';
+  c.fillText(glyph, item.x, item.y + pulse + .5);
+}
+
+function drawWall(c: CanvasRenderingContext2D, wall: Wall): void {
+  c.fillStyle = 'rgba(22,45,25,.24)'; c.fillRect(wall.x + 4, wall.y + 5, wall.w, wall.h);
+  c.fillStyle = '#98623a'; c.fillRect(wall.x, wall.y, wall.w, wall.h);
+  c.fillStyle = '#bd8750';
+  c.fillRect(wall.x + 3, wall.y + 5, wall.w - 6, 7);
+  c.fillRect(wall.x + 3, wall.y + 20, wall.w - 6, 7);
+  c.fillRect(wall.x + 3, wall.y + 35, wall.w - 6, 7);
+  c.strokeStyle = '#704b2e'; c.lineWidth = 2; c.strokeRect(wall.x, wall.y, wall.w, wall.h);
+  c.strokeStyle = 'rgba(245,204,136,.55)'; c.lineWidth = 1; c.beginPath(); c.moveTo(wall.x + 13, wall.y); c.lineTo(wall.x + 13, wall.y + wall.h); c.moveTo(wall.x + 34, wall.y); c.lineTo(wall.x + 34, wall.y + wall.h); c.stroke();
+}
+
+function drawBullet(c: CanvasRenderingContext2D, bullet: Bullet): void {
+  c.strokeStyle = '#fff4a1'; c.lineWidth = 2.5; c.beginPath(); c.moveTo(bullet.x - bullet.vx * .7, bullet.y - bullet.vy * .7); c.lineTo(bullet.x, bullet.y); c.stroke();
+  c.fillStyle = '#fff'; c.beginPath(); c.arc(bullet.x, bullet.y, 2.3, 0, Math.PI * 2); c.fill();
+}
+
+function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string): void {
+  if (player.deadFrames > 0) {
+    c.save(); c.translate(player.x, player.y);
+    c.strokeStyle = 'rgba(255,255,255,.72)'; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(-8, -8); c.lineTo(8, 8); c.moveTo(8, -8); c.lineTo(-8, 8); c.stroke();
+    c.restore();
+    return;
+  }
+  c.fillStyle = 'rgba(26,51,30,.28)'; c.beginPath(); c.ellipse(player.x + 2, player.y + 7, 14, 9, 0, 0, Math.PI * 2); c.fill();
+  c.save(); c.translate(player.x, player.y); c.rotate(player.aim);
+  c.fillStyle = '#343c40'; roundRect(c, 1, -5, 24, 8, 2); c.fill();
+  c.fillStyle = '#a8b0ad'; c.fillRect(15, -3, 11, 3);
+  c.fillStyle = colorForId(player.id); roundRect(c, -10, -11, 20, 23, 6); c.fill();
+  c.strokeStyle = player.id === localId ? '#fff5b8' : 'rgba(29,41,33,.8)'; c.lineWidth = player.id === localId ? 3 : 2; c.stroke();
+  c.fillStyle = '#ecc59b'; c.beginPath(); c.arc(1, -9, 5, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#343b35'; c.fillRect(-8, 7, 6, 5); c.fillRect(3, 7, 6, 5);
+  c.restore();
+  c.textAlign = 'center'; c.textBaseline = 'bottom'; c.font = player.id === localId ? 'bold 12px system-ui' : '11px system-ui';
+  c.fillStyle = 'rgba(20,37,25,.72)'; c.fillText(player.name || 'Player', player.x + 1, player.y - 20 + 1);
+  c.fillStyle = player.id === localId ? '#fff5bd' : '#f3f6ec'; c.fillText(player.name || 'Player', player.x, player.y - 20);
+  c.fillStyle = 'rgba(20,30,22,.75)'; c.fillRect(player.x - 15, player.y - 17, 30, 3);
+  c.fillStyle = '#74e26c'; c.fillRect(player.x - 15, player.y - 17, 30 * Math.max(0, player.health) / 100, 3);
+}
+
+function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void {
+  c.save();
+  c.fillStyle = 'rgba(60, 106, 255, .19)';
+  c.beginPath();
+  c.rect(0, 0, WORLD_W, WORLD_H);
+  c.arc(storm.x, storm.y, storm.radius, 0, Math.PI * 2, true);
+  try { c.fill('evenodd'); } catch { c.fill(); }
+  c.restore();
+  c.strokeStyle = 'rgba(107, 192, 255, .9)'; c.lineWidth = 5;
+  c.beginPath(); c.arc(storm.x, storm.y, storm.radius, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = 'rgba(255,255,255,.25)'; c.lineWidth = 1.5;
+  c.beginPath(); c.arc(storm.x, storm.y, storm.radius - 5, 0, Math.PI * 2); c.stroke();
+}
+
+function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: string, width: number): void {
+  const mw = width < 520 ? 112 : 150;
+  const mh = mw * WORLD_H / WORLD_W;
+  const x = width - mw - 18;
+  const y = 18;
+  c.save();
+  c.fillStyle = 'rgba(15,31,22,.78)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 28, 9); c.fill();
+  c.fillStyle = '#7bb968'; c.fillRect(x, y, mw, mh);
+  c.strokeStyle = 'rgba(245,247,225,.6)'; c.lineWidth = 2; c.strokeRect(x, y, mw, mh);
+  c.strokeStyle = 'rgba(112,190,255,.95)'; c.lineWidth = 1.5;
+  c.beginPath(); c.ellipse(x + state.storm.x / WORLD_W * mw, y + state.storm.y / WORLD_H * mh, state.storm.radius / WORLD_W * mw, state.storm.radius / WORLD_H * mh, 0, 0, Math.PI * 2); c.stroke();
+  for (const player of Object.values(state.players)) {
+    if (player.deadFrames > 0) continue;
+    c.fillStyle = player.id === localId ? '#fff59a' : '#f16c61';
+    c.beginPath(); c.arc(x + player.x / WORLD_W * mw, y + player.y / WORLD_H * mh, player.id === localId ? 3.5 : 2.4, 0, Math.PI * 2); c.fill();
+  }
+  c.fillStyle = '#edf5e6'; c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP', x + 2, y + mh + 5);
+  c.restore();
+}
+
+function drawBar(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, value: number, color: string, label: string): void {
+  c.fillStyle = 'rgba(12,25,18,.78)'; roundRect(c, x, y, w, h, 4); c.fill();
+  c.fillStyle = color; roundRect(c, x + 2, y + 2, (w - 4) * Math.max(0, Math.min(1, value / 100)), h - 4, 3); c.fill();
+  c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(`${label} ${Math.round(value)}`, x + 7, y + h / 2);
+}
+
+function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player | undefined, width: number, height: number): void {
+  const left = 18;
+  const top = 78;
+  if (!player) return;
+  drawBar(c, left, top, 166, 18, player.health, '#58cb63', 'HP');
+  drawBar(c, left, top + 23, 166, 18, player.shield, '#4faeff', 'SHIELD');
+  c.fillStyle = 'rgba(16,32,22,.76)'; roundRect(c, left, top + 49, 166, 37, 6); c.fill();
+  c.font = 'bold 11px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(`ELIMS  ${player.kills}`, left + 9, top + 62);
+  c.fillStyle = '#d3ddcb'; c.font = '10px system-ui'; c.fillText(`RESPAWNS  ${player.deaths}`, left + 9, top + 76);
+
+  const slots = player.weapons ?? [];
+  const slotW = 76;
+  const gap = 7;
+  const totalW = slotW * 3 + gap * 2;
+  const startX = (width - totalW) / 2;
+  const slotY = height - 82;
+  for (let i = 0; i < 3; i += 1) {
+    const x = startX + i * (slotW + gap);
+    const selected = player.activeSlot === i;
+    c.fillStyle = selected ? 'rgba(245,201,67,.92)' : 'rgba(15,31,22,.78)'; roundRect(c, x, slotY, slotW, 54, 7); c.fill();
+    c.strokeStyle = selected ? '#fff5be' : 'rgba(255,255,255,.25)'; c.lineWidth = selected ? 2 : 1; c.stroke();
+    c.fillStyle = selected ? '#27331e' : '#d9e5d0'; c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText(String(i + 1), x + 7, slotY + 6);
+    const weapon = slots[i];
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillStyle = selected ? '#29351e' : '#fff'; c.font = 'bold 10px system-ui'; c.fillText(weapon ? (weaponNames[weapon.type] ?? weapon.type) : 'EMPTY', x + slotW / 2, slotY + 24);
+    if (weapon) { c.font = '9px system-ui'; c.fillText(`${weapon.ammo} / ${weapon.reserve}`, x + slotW / 2, slotY + 41); }
+  }
+  c.fillStyle = 'rgba(15,31,22,.8)'; roundRect(c, width - 184, height - 78, 164, 40, 7); c.fill();
+  c.fillStyle = '#d9e5d0'; c.font = 'bold 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(`WOOD  ${player.wood}`, width - 172, height - 57);
+  c.fillStyle = '#bde3a7'; c.fillRect(width - 105, height - 62, 67, 9);
+  c.fillStyle = '#85532f'; c.fillRect(width - 102, height - 60, 15, 5); c.fillRect(width - 83, height - 60, 15, 5); c.fillRect(width - 64, height - 60, 15, 5);
+
+  const aliveCount = Object.values(state.players).filter((p) => p.deadFrames === 0).length;
+  const seconds = Math.max(0, Math.ceil((900 - state.frame) / 20));
+  const stormText = state.frame < 900 ? `STORM IN ${seconds}s` : 'STORM ACTIVE';
+  c.fillStyle = 'rgba(15,31,22,.82)'; roundRect(c, width / 2 - 76, 17, 152, 31, 7); c.fill();
+  c.fillStyle = state.frame < 900 ? '#f5e9ad' : '#9dd5ff'; c.font = 'bold 11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(stormText, width / 2, 28);
+  c.fillStyle = '#f1f4e8'; c.font = '9px system-ui'; c.fillText(`${aliveCount} IN MATCH`, width / 2, 40);
+
+  if (player.deadFrames > 0) {
+    c.fillStyle = 'rgba(9,20,13,.72)'; c.fillRect(0, 0, width, height);
+    c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '900 28px system-ui'; c.fillText('ELIMINATED', width / 2, height / 2 - 10);
+    c.font = 'bold 14px system-ui'; c.fillStyle = '#f6d568'; c.fillText(`Respawning in ${Math.ceil(player.deadFrames / 20)}…`, width / 2, height / 2 + 24);
+  }
+}
+
+function draw(state: GameState, playerId: string): void {
+  const width = canvas!.clientWidth || window.innerWidth;
+  const height = canvas!.clientHeight || window.innerHeight;
+  const player = state.players?.[playerId];
+  const camX = player?.x ?? WORLD_W / 2;
+  const camY = player?.y ?? WORLD_H / 2;
+  const zoom = width < 520 ? 0.85 : 1;
+
+  ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx!.clearRect(0, 0, width, height);
+  ctx!.save();
+  ctx!.translate(width / 2 - camX * zoom, height / 2 - camY * zoom);
+  ctx!.scale(zoom, zoom);
+  drawGround(ctx!, camX, camY, width, height, zoom);
+  ctx!.save(); ctx!.strokeStyle = '#e3e7b2'; ctx!.lineWidth = 7; ctx!.strokeRect(0, 0, WORLD_W, WORLD_H); ctx!.restore();
+  drawStorm(ctx!, state.storm);
+  for (const obstacle of state.obstacles ?? []) drawObstacle(ctx!, obstacle);
+  for (const chest of state.chests ?? []) drawChest(ctx!, chest);
+  for (const item of state.loot ?? []) drawLoot(ctx!, item, state.frame ?? 0);
+  for (const wall of state.walls ?? []) drawWall(ctx!, wall);
+  for (const bullet of state.bullets ?? []) drawBullet(ctx!, bullet);
+  const sortedPlayers = Object.values(state.players ?? {}).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  for (const other of sortedPlayers) drawPlayer(ctx!, other, playerId);
+  ctx!.restore();
+
+  drawMinimap(ctx!, state, playerId, width);
+  drawHud(ctx!, state, player, width, height);
+  if (player && player.deadFrames === 0) {
+    let nearby = '';
+    for (const chest of state.chests ?? []) {
+      if ((player.x - chest.x) ** 2 + (player.y - chest.y) ** 2 < 56 ** 2) { nearby = 'E  OPEN CHEST'; break; }
+    }
+    if (!nearby) {
+      for (const item of state.loot ?? []) {
+        if ((player.x - item.x) ** 2 + (player.y - item.y) ** 2 < 54 ** 2) { nearby = `E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; break; }
+      }
+    }
+    if (nearby) {
+      ctx!.fillStyle = 'rgba(12,25,18,.82)'; roundRect(ctx!, width / 2 - 105, height / 2 + 46, 210, 27, 6); ctx!.fill();
+      ctx!.fillStyle = '#fff5bf'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.font = 'bold 11px system-ui'; ctx!.fillText(nearby, width / 2, height / 2 + 59);
+    }
+  }
+
+  ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 216, height - 22, 432, 16, 5); ctx!.fill();
+  ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
+  ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS', width / 2, height - 14);
+}
+
+async function start(): Promise<void> {
+  const game = await playInWorker({ input: getInput });
+  if (statusElement) statusElement.textContent = 'Connected • WASD to move • Mouse to aim and fire • E to loot';
+  game.onFrame(({ state, self }) => {
+    const merged = mergeSelf(state, self, 'players', game.player) as GameState;
+    draw(merged, game.player);
+  });
+}
+
+void start().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  if (statusElement) statusElement.textContent = `Unable to start Fortmodd: ${message}`;
+  ctx!.save();
+  ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx!.fillStyle = '#183522'; ctx!.fillRect(0, 0, canvas!.clientWidth, canvas!.clientHeight);
+  ctx!.fillStyle = '#fff'; ctx!.font = 'bold 22px system-ui'; ctx!.textAlign = 'center'; ctx!.fillText('FORTMODD COULD NOT START', canvas!.clientWidth / 2, canvas!.clientHeight / 2 - 18);
+  ctx!.font = '13px system-ui'; ctx!.fillStyle = '#d1e1c6'; ctx!.fillText(message.slice(0, 100), canvas!.clientWidth / 2, canvas!.clientHeight / 2 + 12);
+  ctx!.restore();
 });
