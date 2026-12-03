@@ -1,12 +1,15 @@
 import { defineSim } from '@moddio/sim';
 
-const WORLD_W = 3200;
-const WORLD_H = 2400;
+const WORLD_W = 4800;
+const WORLD_H = 3600;
 const PLAYER_R = 13;
 const BUILD_SIZE = 48;
 const TWO_PI = Math.PI * 2;
 const RESPAWN_FRAMES = 100;
-const STORM_START_FRAME = 900; // 45 seconds at 20 ticks per second
+const STORM_START_FRAME = 600; // 30 seconds into each round
+const ROUND_DURATION_FRAMES = 7200; // 6 minutes per round
+const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
+const PLAYER_COLOR_COUNT = 32;
 
 const WEAPONS = {
   pistol:  { label: 'Pistol',  magazine: 12, damage: 18, cooldown: 8,  speed: 24, pellets: 1, spread: 0.035, reload: 28 },
@@ -16,7 +19,7 @@ const WEAPONS = {
 
 type WeaponType = keyof typeof WEAPONS;
 type WeaponStack = { type: WeaponType; ammo: number; reserve: number };
-type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock'; x: number; y: number; w?: number; h?: number; r?: number };
+type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Loot = { id: string; x: number; y: number; type: 'rifle' | 'shotgun' | 'shield' | 'medkit' | 'wood' | 'ammo'; amount: number };
 type Chest = { id: string; x: number; y: number };
@@ -26,7 +29,7 @@ type Player = {
   moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean;
   slot1: boolean; slot2: boolean; slot3: boolean;
   prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
-  health: number; shield: number; deadFrames: number; kills: number; deaths: number;
+  health: number; shield: number; deadFrames: number; kills: number; deaths: number; colorIndex: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   cooldown: number; reloadFrames: number; reloading: boolean;
 };
@@ -41,6 +44,10 @@ type FortmoddState = {
   storm: { x: number; y: number; radius: number };
   nextEntityId: number;
   frame: number;
+  roundFrame: number;
+  round: number;
+  phase: 'waiting' | 'playing' | 'intermission';
+  phaseFrame: number;
 };
 
 function makeId(state: FortmoddState, prefix: string): string {
@@ -65,6 +72,7 @@ function positionBlocked(state: FortmoddState, x: number, y: number, radius: num
   if (x < radius + 8 || y < radius + 8 || x > WORLD_W - radius - 8 || y > WORLD_H - radius - 8) return true;
 
   for (const obstacle of state.obstacles) {
+    if (obstacle.kind === 'bush') continue;
     if (obstacle.kind === 'tree' || obstacle.kind === 'rock') {
       const obstacleRadius = obstacle.r ?? 12;
       if (distanceSquared(x, y, obstacle.x, obstacle.y) < (radius + obstacleRadius) * (radius + obstacleRadius)) return true;
@@ -102,46 +110,132 @@ function findSpawn(state: FortmoddState, ctx: any, ignorePlayerId?: string): { x
 
 function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[] } {
   const obstacles: Obstacle[] = [];
-  const houses: Array<[number, number, number, number]> = [
-    [360, 310, 150, 112], [770, 280, 170, 125], [1270, 330, 145, 115], [2140, 285, 170, 125], [2670, 380, 145, 110],
-    [420, 790, 180, 125], [970, 770, 150, 115], [2020, 800, 180, 130], [2580, 850, 170, 120],
-    [350, 1500, 160, 120], [920, 1740, 185, 130], [2120, 1580, 155, 120], [2670, 1770, 180, 130],
-    [1420, 1930, 170, 120], [1630, 570, 155, 110],
-  ];
   let obstacleId = 1;
-  for (const [x, y, w, h] of houses) {
-    obstacles.push({ id: `house_${obstacleId}`, kind: 'house', x, y, w, h });
+  const structures: Array<[Obstacle['kind'], number, number, number, number]> = [
+    // Westside Village
+    ['house', 340, 300, 150, 112], ['house', 670, 250, 160, 120], ['house', 1020, 390, 145, 110],
+    ['house', 390, 720, 175, 125], ['house', 850, 820, 150, 115], ['house', 1260, 760, 170, 120],
+    ['warehouse', 480, 1230, 230, 150], ['house', 980, 1470, 165, 125],
+    // Northern town
+    ['house', 1840, 260, 155, 112], ['house', 2180, 370, 160, 120], ['house', 2540, 260, 145, 110],
+    ['house', 2920, 420, 165, 122], ['warehouse', 3300, 300, 230, 155], ['house', 3720, 420, 155, 115],
+    ['house', 4110, 300, 165, 120], ['house', 4450, 610, 145, 110],
+    // Eastern docks and industrial district
+    ['warehouse', 3850, 1170, 250, 170], ['warehouse', 4210, 1460, 220, 155], ['tower', 4540, 1110, 76, 76],
+    ['house', 4180, 1900, 160, 120], ['ruins', 4480, 2250, 190, 125], ['warehouse', 3830, 2380, 235, 155],
+    // Southern town and farm
+    ['house', 3090, 2760, 165, 120], ['house', 3460, 3000, 160, 115], ['house', 3900, 2820, 155, 118],
+    ['farm', 2640, 3030, 270, 180], ['warehouse', 1970, 2970, 230, 150], ['house', 1570, 3090, 150, 110],
+    ['house', 1130, 2820, 160, 120], ['ruins', 720, 2990, 190, 132],
+    // Southern forest edge / old settlement
+    ['house', 300, 2490, 155, 115], ['house', 620, 2160, 165, 125], ['tower', 1120, 2250, 82, 82],
+    ['ruins', 1550, 2400, 180, 130], ['house', 1850, 2040, 145, 110],
+    // Extra cabins around the map, leaving the central starting clearing open
+    ['house', 250, 1670, 145, 108], ['house', 1310, 1920, 155, 112], ['house', 3200, 1850, 155, 115],
+    ['tower', 3420, 750, 78, 78], ['ruins', 2860, 2180, 175, 122],
+    // Lakes are non-traversable terrain features, not plain house tiles
+    ['lake', 1460, 420, 260, 155], ['lake', 340, 1880, 285, 180], ['lake', 3090, 1260, 330, 200],
+    ['lake', 3420, 2670, 270, 165], ['lake', 1830, 930, 235, 145],
+    ['crate', 1720, 310, 34, 34], ['crate', 1765, 325, 34, 34], ['crate', 3650, 1430, 34, 34],
+  ];
+
+  for (const [kind, x, y, w, h] of structures) {
+    obstacles.push({ id: `${kind}_${obstacleId}`, kind, x, y, w, h, r: kind === 'tower' ? Math.min(w, h) / 2 : undefined });
     obstacleId += 1;
   }
 
-  // Scatter trees and rocks with the simulation's seeded RNG, keeping the spawn area clear.
-  for (let i = 0; i < 96; i += 1) {
-    const x = 70 + ctx.rng() * (WORLD_W - 140);
-    const y = 70 + ctx.rng() * (WORLD_H - 140);
-    if (distanceSquared(x, y, WORLD_W / 2, WORLD_H / 2) < 275 * 275) continue;
-    let overlaps = false;
-    for (const obstacle of obstacles) {
-      if (obstacle.kind === 'house') {
-        const expanded = { x: obstacle.x - 30, y: obstacle.y - 30, w: (obstacle.w ?? 0) + 60, h: (obstacle.h ?? 0) + 60 };
-        if (x >= expanded.x && x <= expanded.x + expanded.w && y >= expanded.y && y <= expanded.y + expanded.h) overlaps = true;
-      } else if (distanceSquared(x, y, obstacle.x, obstacle.y) < 42 * 42) {
-        overlaps = true;
+  // Randomized nature makes every room's map varied while remaining deterministic.
+  for (let i = 0; i < 235; i += 1) {
+    let placed = false;
+    for (let attempt = 0; attempt < 18 && !placed; attempt += 1) {
+      const x = 70 + ctx.rng() * (WORLD_W - 140);
+      const y = 70 + ctx.rng() * (WORLD_H - 140);
+      if (distanceSquared(x, y, WORLD_W / 2, WORLD_H / 2) < 360 * 360) continue;
+      let overlaps = false;
+      for (const obstacle of obstacles) {
+        if (['tree', 'rock', 'bush'].includes(obstacle.kind)) {
+          const expandedRadius = (obstacle.r ?? 16) + 23;
+          if (distanceSquared(x, y, obstacle.x, obstacle.y) < expandedRadius * expandedRadius) { overlaps = true; break; }
+        } else {
+          const expanded = { x: obstacle.x - 24, y: obstacle.y - 24, w: (obstacle.w ?? 60) + 48, h: (obstacle.h ?? 60) + 48 };
+          if (x >= expanded.x && x <= expanded.x + expanded.w && y >= expanded.y && y <= expanded.y + expanded.h) { overlaps = true; break; }
+        }
+      }
+      if (overlaps) continue;
+      const roll = ctx.rng();
+      const kind: Obstacle['kind'] = roll < 0.49 ? 'tree' : roll < 0.73 ? 'rock' : 'bush';
+      obstacles.push({ id: `${kind}_${obstacleId}`, kind, x, y, r: kind === 'tree' ? 22 : kind === 'bush' ? 13 : 14 });
+      obstacleId += 1;
+      placed = true;
+    }
+  }
+
+  const chests: Chest[] = [];
+  for (let i = 0; i < 74; i += 1) {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const x = 95 + ctx.rng() * (WORLD_W - 190);
+      const y = 95 + ctx.rng() * (WORLD_H - 190);
+      let blocked = false;
+      for (const obstacle of obstacles) {
+        if (obstacle.kind === 'bush') continue;
+        if (['tree', 'rock'].includes(obstacle.kind)) {
+          if (distanceSquared(x, y, obstacle.x, obstacle.y) < ((obstacle.r ?? 14) + 28) ** 2) { blocked = true; break; }
+        } else if (circleTouchesRect(x, y, 20, { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 })) {
+          blocked = true; break;
+        }
+      }
+      if (!blocked && !chests.some((chest) => distanceSquared(x, y, chest.x, chest.y) < 115 * 115)) {
+        chests.push({ id: `chest_${i + 1}`, x, y });
+        break;
       }
     }
-    if (overlaps) continue;
-    const kind = ctx.rng() < 0.78 ? 'tree' : 'rock';
-    obstacles.push({ id: `${kind}_${obstacleId}`, kind, x, y, r: kind === 'tree' ? 21 : 13 });
-    obstacleId += 1;
   }
-
-  const chestPositions: Array<[number, number]> = [
-    [550, 470], [960, 440], [1450, 460], [2220, 480], [2760, 520],
-    [570, 950], [1120, 910], [2100, 970], [2720, 1010],
-    [460, 1660], [1060, 1890], [2190, 1740], [2780, 1940], [1510, 2050],
-    [1740, 720], [1620, 1270], [790, 1320], [2430, 1320],
-  ];
-  const chests = chestPositions.map(([x, y], index) => ({ id: `chest_${index + 1}`, x, y }));
   return { obstacles, chests };
+}
+
+function chooseColorIndex(state: FortmoddState, id: string): number {
+  const used = Object.keys(state.players).filter((playerId) => playerId !== id).map((playerId) => state.players[playerId].colorIndex);
+  for (let index = 0; index < PLAYER_COLOR_COUNT; index += 1) {
+    if (!used.includes(index)) return index;
+  }
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  return hash % PLAYER_COLOR_COUNT;
+}
+
+function startRound(state: FortmoddState, ctx: any): void {
+  state.round += 1;
+  state.phase = 'playing';
+  state.phaseFrame = ctx.frame;
+  state.roundFrame = 0;
+  const map = createMap(ctx);
+  state.obstacles = map.obstacles;
+  state.chests = map.chests;
+  state.walls = [];
+  state.loot = [];
+  state.bullets = [];
+  state.nextEntityId = 1;
+  state.storm = { x: WORLD_W / 2, y: WORLD_H / 2, radius: 2340 };
+
+  const ids = Object.keys(state.players).sort();
+  for (const id of ids) state.players[id].deadFrames = 1;
+  for (let index = 0; index < ids.length; index += 1) {
+    const player = state.players[ids[index]];
+    player.colorIndex = (index + (state.round - 1) * 11) % PLAYER_COLOR_COUNT;
+    const spawn = findSpawn(state, ctx, player.id);
+    player.x = spawn.x;
+    player.y = spawn.y;
+    player.aim = 0;
+    player.moveX = 0; player.moveY = 0;
+    player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false;
+    player.slot1 = false; player.slot2 = false; player.slot3 = false;
+    player.prevBuild = false; player.prevPickup = false; player.prevReload = false;
+    player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
+    player.health = 100; player.shield = 0; player.deadFrames = 0;
+    player.kills = 0; player.deaths = 0; player.wood = 50;
+    player.weapons = [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null];
+    player.activeSlot = 0; player.cooldown = 0; player.reloadFrames = 0; player.reloading = false;
+  }
 }
 
 function activeWeapon(player: Player): WeaponStack | null {
@@ -216,7 +310,9 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
     const choices: Array<Loot['type']> = ['rifle', 'shotgun', 'shield', 'medkit', 'wood', 'ammo'];
     const type = choices[Math.floor(ctx.rng() * choices.length)];
     const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : 1;
-    spawnLoot(state, chest.x + (ctx.rng() - 0.5) * 16, chest.y + (ctx.rng() - 0.5) * 16, type, amount);
+    const item: Loot = { id: makeId(state, 'loot'), x: chest.x + (ctx.rng() - 0.5) * 16, y: chest.y + (ctx.rng() - 0.5) * 16, type, amount };
+    // Opening a chest resolves its reward immediately; unsuitable rewards stay on the ground.
+    if (!equipLoot(player, item)) state.loot.push(item);
     return;
   }
 
@@ -310,6 +406,7 @@ function damagePlayer(state: FortmoddState, target: Player, amount: number, atta
 }
 
 function bulletHitsObstacle(bullet: Bullet, obstacle: Obstacle): boolean {
+  if (obstacle.kind === 'bush') return false;
   if (obstacle.kind === 'tree' || obstacle.kind === 'rock') {
     const radius = (obstacle.r ?? 12) + 3;
     return distanceSquared(bullet.x, bullet.y, obstacle.x, obstacle.y) < radius * radius;
@@ -375,7 +472,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '1',
+  version: '2',
   tickRate: 20,
   maxPlayers: 32,
   input: {
@@ -393,9 +490,13 @@ export default defineSim({
       loot: [],
       chests: map.chests,
       bullets: [],
-      storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 1250 },
+      storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 2340 },
       nextEntityId: 1,
       frame: 0,
+      roundFrame: 0,
+      round: 0,
+      phase: 'waiting',
+      phaseFrame: 0,
     };
   },
 
@@ -427,6 +528,7 @@ export default defineSim({
       deadFrames: 0,
       kills: 0,
       deaths: 0,
+      colorIndex: chooseColorIndex(state, id),
       wood: 50,
       weapons: [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null],
       activeSlot: 0,
@@ -457,10 +559,45 @@ export default defineSim({
 
   step(state: FortmoddState, ctx) {
     state.frame = ctx.frame;
-    const ticksAfterStart = Math.max(0, ctx.frame - STORM_START_FRAME);
-    state.storm.radius = Math.max(170, 1250 - ticksAfterStart * 0.27);
-
     const playerIds = Object.keys(state.players).sort();
+    const playerCount = playerIds.length;
+
+    if (state.phase === 'waiting') {
+      state.roundFrame = 0;
+      if (playerCount >= 3) startRound(state, ctx);
+      else return;
+    }
+
+    if (state.phase === 'intermission') {
+      state.roundFrame = 0;
+      if (ctx.frame - state.phaseFrame >= INTERMISSION_FRAMES) {
+        if (playerCount >= 3) startRound(state, ctx);
+        else {
+          state.phase = 'waiting';
+          state.phaseFrame = ctx.frame;
+          state.roundFrame = 0;
+        }
+      }
+      return;
+    }
+
+    state.roundFrame = ctx.frame - state.phaseFrame;
+    if (state.roundFrame >= ROUND_DURATION_FRAMES) {
+      state.phase = 'intermission';
+      state.phaseFrame = ctx.frame;
+      state.roundFrame = ROUND_DURATION_FRAMES;
+      state.bullets = [];
+      for (const id of playerIds) {
+        const p = state.players[id];
+        p.fire = false; p.build = false; p.pickup = false; p.reloadRequest = false;
+        p.moveX = 0; p.moveY = 0;
+      }
+      return;
+    }
+
+    const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
+    state.storm.radius = Math.max(170, 2340 - ticksAfterStart * 0.28);
+
     for (const id of playerIds) {
       const player = state.players[id];
       if (player.deadFrames > 0) {
@@ -477,6 +614,7 @@ export default defineSim({
           player.cooldown = 0;
           player.reloadFrames = 0;
           player.reloading = false;
+          // colorIndex deliberately persists through death/respawn within a round.
         }
         player.prevBuild = player.build;
         player.prevPickup = player.pickup;
@@ -517,7 +655,7 @@ export default defineSim({
       if (player.reloadRequest && !player.prevReload) beginReload(player);
       if (player.fire) shoot(state, player, ctx);
 
-      if (ctx.frame % 20 === 0 && distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
+      if (state.roundFrame % 20 === 0 && distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
         damagePlayer(state, player, 4);
       }
 

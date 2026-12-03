@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "A 2D top-down battle royale prototype for modd.io",
+  "description": "Fortmodd: a 2D multiplayer battle royale for modd.io",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",

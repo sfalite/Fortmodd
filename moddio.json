@@ -3,6 +3,6 @@
   "title": "Fortmodd",
   "playersPerRoom": 32,
   "tickRate": 20,
-  "menu": false,
+  "menu": true,
   "products": []
 }

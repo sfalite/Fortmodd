@@ -2,16 +2,20 @@
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
-## Features in this first playable build
+## Features in this build
 
-- Top-down map with houses, trees, rocks, trails, treasure chests, and loot.
-- Multiplayer movement and aiming through the modd.io deterministic simulation.
-- Pistol, assault rifle, shotgun, projectiles, damage, eliminations, and short respawns for testing.
-- Health and shield, medkits, ammo, wood, and a shrinking storm.
-- A basic building mechanic: press **Q** to place a wooden wall for 10 wood.
-- Minimap, player names, inventory slots, health bars, and touch controls supplied by the SDK.
+- A larger 4,800 × 3,600 top-down map with villages, warehouses, towers, ruins, a farm, lakes, crates, roads, grass zones, trees, bushes, rocks, and 74 randomized chests.
+- A main menu that lists Fortmodd rooms in modd.io's available regions (North America, South America, Europe, and Asia), with quick-join, join-region, create-region-server, refresh, and in-game server switching.
+- A real waiting phase: the match cannot begin until at least 3 players are in the room. The centre of the screen displays **WAITING FOR PLAYERS...** while the room fills.
+- Multiplayer movement and mouse aiming through modd.io's deterministic simulation. The character and weapon now point toward the mouse.
+- Pistol, assault rifle, shotgun, projectiles, damage, eliminations, and five-second respawns for continuous multiplayer testing.
+- Health and shield, medkits, ammo, wood, a shrinking storm, and wooden-wall building.
+- Chest rewards are applied immediately when a chest opens whenever the player can use the item. Ground loot is picked up immediately on pressing **E**, with no pickup cooldown.
+- A distinct color per player for the current round. The color remains the same after death/respawn and is reassigned only when the next round begins.
+- Six-minute rounds followed by a ten-second intermission. Players keep respawning within a round; each new round resets the map, equipment, stats, and player colors.
+- Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.
 
-This is a first playable foundation, not a complete Fortnite feature set yet: it does not include a plane/drop phase, parachutes, a full building editor, teams, or a winner/round-end screen. Players respawn after five seconds so multiplayer combat can be tested continuously.
+This is still a playable foundation rather than a full Fortnite feature set: there is no plane/drop phase, parachute, full building editor, or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
 
 ## Controls
 
@@ -64,6 +68,6 @@ Publishing is not performed by this archive. The game still needs to be imported
 1. Download and extract `Fortmodd.zip`.
 2. Upload the **contents** of the `Fortmodd` folder to the root of your repository (so `moddio.json` and `sim.ts` are at the repository root, not buried in another nested folder).
 3. Import or connect that repository in modd.io.
-4. Test the draft with two players if possible. If your modd.io game already has a slug, set the optional `"game"` field in `moddio.json` to that exact slug before publishing.
+4. Test the draft with at least three players to verify that the waiting phase transitions into a match. Use the refresh button in the server menu to reload the current Fortmodd room list. If your modd.io game already has a slug, set the optional `"game"` field in `moddio.json` to that exact slug before publishing.
 
 The archive intentionally omits `node_modules`, generated build output, and login tokens.
