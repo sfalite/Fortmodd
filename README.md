@@ -12,7 +12,6 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 - Starta and Bothan attack any nearby living opponent, including each other, so they do not automatically team up against humans.
 - Health and shield, medkits, ammo, wood, a shrinking storm, and wooden-wall building.
 - Chest rewards are resolved immediately on the same interaction tick. Hold **E** and the closest chest or ground item is activated as soon as it is within 112 units; the more generous reach avoids precise positioning and there is no pickup cooldown. The local input remains predicted with `predict: 'world'`.
-- Rapier 2D deterministic physics for player movement and collisions against map props, built walls, player bodies, and world boundaries. The SDK bundles the pinned dependency into the simulation; the game does not load Rapier from a runtime CDN.
 - A distinct color per player for the current round. The color remains the same after death/respawn and is reassigned only when the next round begins.
 - A visible ten-second countdown before the first match, followed by six-minute rounds and a ten-second intermission between rounds. Players keep respawning within a round; each new round resets the map, equipment, stats, and player colors.
 - Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.
@@ -28,14 +27,6 @@ This is still a playable foundation rather than a full Fortnite feature set: the
 - **R** — reload
 - **1 / 2 / 3** — select an occupied weapon slot
 
-## Rapier: compact local runtime (installer v11)
-
-This source ZIP intentionally does not include the heavy `vendor/.../dist` directory. Before importing this version into GitHub/modd.io, extract it locally and run `Install-Rapier-Local.cmd` once. The script verifies the official `@dimforge/rapier2d-deterministic-compat@0.20.0` tarball, then puts only the JavaScript/MJS runtime, WebAssembly binary, and TypeScript declarations into `vendor/rapier2d-deterministic-compat/runtime`. It omits source maps and the duplicate CommonJS build, updates the package entry points, removes `vendor/.../dist`, and keeps the Rapier import local.
-
-The `.gitignore` uses `/dist/`, which excludes only the generated `dist` directory at the repository root. It does not match nested paths. After the installer finishes, upload the updated project contents; the game will not download Rapier from a runtime CDN. The first installer run requires internet.
-
-`predict: 'world'` is unchanged. The installer does not modify game rules or gameplay controls.
-
 ## Project structure
 
 ```text
@@ -43,15 +34,6 @@ Fortmodd/
   moddio.json
   sim.ts
   package.json
-  npm/package.json
-  npm/package-lock.json
-  scripts/Install-RapierLocal.ps1
-  Install-Rapier-Local.cmd
-  LOCAL_RAPIER_SETUP.md
-  llms.txt
-  CLAUDE.md
-  server.ts
-  tsconfig.json
   client/
     index.html
     main.ts
@@ -89,7 +71,7 @@ Publishing is not performed by this archive. The game still needs to be imported
 3. Import or connect that repository in modd.io.
 4. Test with one or two human players to check for Starta and Bothan, and three or more humans to verify that both bots are removed. Use the refresh button in the server menu to reload the current Fortmodd room list. If your modd.io game already has a slug, set the optional `"game"` field in `moddio.json` to that exact slug before publishing.
 
-The archive intentionally omits `node_modules`, generated build output, and login tokens. The Rapier runtime is created in the compact `runtime/` folder when you run `Install-Rapier-Local.cmd`; upload the updated `vendor/rapier2d-deterministic-compat` folder after the installer finishes. No nested folder named `dist` remains.
+The archive intentionally omits `node_modules`, generated build output, and login tokens.
 
 ## Bots
 

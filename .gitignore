@@ -1,6 +1,6 @@
 node_modules/
 .moddio/
-/dist/
+dist/
 .env
 .env.*
 !.env.example
