@@ -1,7 +1,7 @@
 import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchRoom } from '@moddio/client/browser';
 
-const WORLD_W = 4800;
-const WORLD_H = 3600;
+const WORLD_W = 6000;
+const WORLD_H = 4500;
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 const serverMenu = document.querySelector<HTMLDivElement>('#server-menu');
@@ -29,16 +29,47 @@ const keys = controls(canvas, {
 
 let dpr = 1;
 let pickupKeyHeld = false;
+let jumpHeld = false;
+// Latch quick slot taps so a short key press is not lost between simulation ticks.
+let pendingSlotSelection = 0;
 
-// A held interaction input means loot works as soon as the player reaches it,
-// instead of requiring a precisely timed E tap on a network tick.
+// Space is tracked as a held state so the drop input is not lost between network ticks.
 window.addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key.toLowerCase() === 'e') pickupKeyHeld = true;
+  if (event.key === '1' || event.key === '2' || event.key === '3') {
+    pendingSlotSelection = Number(event.key);
+  }
+  if (event.code === 'Space') { jumpHeld = true; event.preventDefault(); }
 });
 window.addEventListener('keyup', (event: KeyboardEvent) => {
   if (event.key.toLowerCase() === 'e') pickupKeyHeld = false;
+  if (event.code === 'Space') jumpHeld = false;
 });
-window.addEventListener('blur', () => { pickupKeyHeld = false; });
+window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; pendingSlotSelection = 0; });
+
+// Inventory cards are clickable. Capture the pointer before the canvas aim/fire handler
+// so clicking a card cannot also fire or move the player.
+window.addEventListener('pointerdown', (event: PointerEvent) => {
+  if (event.button !== 0 || !canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const width = canvas.clientWidth || window.innerWidth;
+  const height = canvas.clientHeight || window.innerHeight;
+  const slotW = 76;
+  const gap = 7;
+  const totalW = slotW * 3 + gap * 2;
+  const startX = (width - totalW) / 2;
+  const slotY = height - 82;
+  if (y < slotY || y > slotY + 54 || x < startX || x >= startX + totalW) return;
+  const offset = x - startX;
+  const index = Math.floor(offset / (slotW + gap));
+  const withinSlot = offset - index * (slotW + gap);
+  if (index < 0 || index > 2 || withinSlot > slotW) return;
+  pendingSlotSelection = index + 1;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 function resizeCanvas(): void {
   dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -61,6 +92,8 @@ function aimToU16(): number {
 
 function getInput() {
   const movement = keys.move();
+  const latchedSlot = pendingSlotSelection;
+  pendingSlotSelection = 0;
   return {
     move: [Math.max(-127, Math.min(127, Math.round(movement[0] * 127))), Math.max(-127, Math.min(127, Math.round(movement[1] * 127)))] as [number, number],
     aim: aimToU16(),
@@ -69,9 +102,10 @@ function getInput() {
       build: keys.pressed('q'),
       pickup: pickupKeyHeld || keys.pressed('e'),
       reload: keys.pressed('r'),
-      slot1: keys.pressed('1'),
-      slot2: keys.pressed('2'),
-      slot3: keys.pressed('3'),
+      slot1: keys.pressed('1') || latchedSlot === 1,
+      slot2: keys.pressed('2') || latchedSlot === 2,
+      slot3: keys.pressed('3') || latchedSlot === 3,
+      jump: jumpHeld,
     },
   };
 }
@@ -79,8 +113,9 @@ function getInput() {
 type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol'; ammo: number; reserve: number };
 type Player = {
   id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number;
-  deadFrames: number; kills: number; deaths: number; colorIndex: number; wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
-  reloadFrames: number; reloading: boolean;
+  deadFrames: number; kills: number; deaths: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
+  reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
+  speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
 };
 type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
@@ -89,13 +124,14 @@ type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type GameState = {
   players: Record<string, Player>; obstacles: Obstacle[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[];
-  storm: { x: number; y: number; radius: number }; frame: number; roundFrame: number; round: number;
+  storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
+  frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'intermission'; phaseFrame: number;
 };
 
 const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol' };
-const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a' };
-const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO' };
+const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
+const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
 
 function colorForPlayer(player: Player): string {
   // colorIndex is assigned by the authoritative simulation once per round and survives respawns.
@@ -132,6 +168,12 @@ function drawGround(c: CanvasRenderingContext2D, camX: number, camY: number, wid
   c.beginPath(); c.ellipse(3200, 2180, 500, 420, .4, 0, Math.PI * 2); c.fill();
   c.fillStyle = 'rgba(134, 139, 121, .23)';
   c.beginPath(); c.ellipse(1700, 2710, 330, 215, .25, 0, Math.PI * 2); c.fill();
+  c.fillStyle = 'rgba(211, 185, 111, .22)';
+  c.beginPath(); c.ellipse(5200, 2850, 760, 650, -.25, 0, Math.PI * 2); c.fill();
+  c.fillStyle = 'rgba(23, 87, 47, .17)';
+  c.beginPath(); c.ellipse(1100, 3950, 680, 400, .2, 0, Math.PI * 2); c.fill();
+  c.fillStyle = 'rgba(87, 139, 150, .18)';
+  c.beginPath(); c.ellipse(3650, 4120, 620, 210, .08, 0, Math.PI * 2); c.fill();
   const tile = 96;
   const minX = Math.max(0, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
   const maxX = Math.min(WORLD_W, camX + width / (2 * zoom) + tile);
@@ -160,6 +202,16 @@ function drawGround(c: CanvasRenderingContext2D, camX: number, camY: number, wid
   c.beginPath(); c.moveTo(2360, 100); c.bezierCurveTo(2200, 850, 2580, 1180, 2380, 1760); c.bezierCurveTo(2150, 2400, 2510, 2760, 2300, 3510); c.stroke();
   c.beginPath(); c.moveTo(280, 400); c.bezierCurveTo(800, 580, 1140, 520, 1590, 790); c.stroke();
   c.beginPath(); c.moveTo(3280, 220); c.bezierCurveTo(3500, 770, 3430, 1030, 3800, 1220); c.stroke();
+  c.beginPath(); c.moveTo(4680, 1640); c.bezierCurveTo(5060, 1750, 5140, 2120, 5720, 2240); c.stroke();
+  c.beginPath(); c.moveTo(450, 3430); c.bezierCurveTo(1120, 3540, 1530, 3860, 2250, 4280); c.stroke();
+  c.restore();
+
+  // Skyport runway: painted directly onto the ground and intentionally non-blocking.
+  c.save();
+  c.fillStyle = 'rgba(24, 42, 42, .52)'; c.fillRect(4080, 2880, 900, 148);
+  c.strokeStyle = 'rgba(238, 243, 226, .72)'; c.lineWidth = 4; c.strokeRect(4090, 2890, 880, 128);
+  c.setLineDash([28, 20]); c.lineWidth = 5; c.beginPath(); c.moveTo(4120, 2954); c.lineTo(4940, 2954); c.stroke(); c.setLineDash([]);
+  c.fillStyle = 'rgba(17, 39, 29, .8)'; c.font = '900 22px system-ui'; c.textAlign = 'center'; c.textBaseline = 'bottom'; c.fillText('SKYPORT', 4530, 2868);
   c.restore();
 }
 
@@ -270,7 +322,7 @@ function drawLoot(c: CanvasRenderingContext2D, item: Loot, frame: number): void 
   c.fillStyle = color; c.beginPath(); c.arc(item.x, item.y + pulse, 10, 0, Math.PI * 2); c.fill();
   c.strokeStyle = '#fff4d6'; c.lineWidth = 2; c.stroke();
   c.fillStyle = '#29351e'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  const glyph = item.type === 'medkit' ? '+' : item.type === 'shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' ? 'A' : item.type === 'sniper' ? 'N' : item.type === 'heavy_pistol' ? 'H' : item.type === 'burst' ? 'B' : item.type === 'smg' ? 'M' : '✦';
+  const glyph = item.type === 'medkit' ? '+' : item.type === 'shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' ? 'A' : item.type === 'speed_boost' ? '⚡' : item.type === 'storm_guard' ? 'G' : item.type === 'coin' ? '$' : item.type === 'magnet' ? 'M' : item.type === 'sniper' ? 'N' : item.type === 'heavy_pistol' ? 'H' : item.type === 'burst' ? 'B' : item.type === 'smg' ? 'M' : '✦';
   c.fillText(glyph, item.x, item.y + pulse + .5);
 }
 
@@ -299,6 +351,14 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
     return;
   }
   c.fillStyle = 'rgba(26,51,30,.28)'; c.beginPath(); c.ellipse(player.x + 1, player.y + 7, 14, 8, 0, 0, Math.PI * 2); c.fill();
+  if (player.parachuting) {
+    c.save(); c.translate(player.x, player.y - 27);
+    c.strokeStyle = '#f4f3ed'; c.lineWidth = 1.8;
+    c.beginPath(); c.moveTo(-11, 1); c.lineTo(-4, 15); c.moveTo(11, 1); c.lineTo(4, 15); c.stroke();
+    c.fillStyle = '#f3ca48'; c.beginPath(); c.moveTo(-14, 2); c.quadraticCurveTo(-13, -15, 0, -15); c.quadraticCurveTo(13, -15, 14, 2); c.quadraticCurveTo(0, 10, -14, 2); c.fill();
+    c.strokeStyle = '#fff3b6'; c.lineWidth = 2; c.stroke();
+    c.restore();
+  }
   c.save(); c.translate(player.x, player.y); c.rotate(player.aim);
   // The character's forward direction is +X; rotating by aim makes the face and weapon track the mouse.
   c.fillStyle = '#343c40'; roundRect(c, 2, -3, 23, 6, 2); c.fill();
@@ -314,6 +374,18 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
   c.fillStyle = player.id === localId ? '#fff5bd' : '#f3f6ec'; c.fillText(player.name || 'Player', player.x, player.y - 20);
   c.fillStyle = 'rgba(20,30,22,.75)'; c.fillRect(player.x - 15, player.y - 17, 30, 3);
   c.fillStyle = '#74e26c'; c.fillRect(player.x - 15, player.y - 17, 30 * Math.max(0, player.health) / 100, 3);
+}
+
+function drawPlane(c: CanvasRenderingContext2D, plane: GameState['plane']): void {
+  if (!plane?.active) return;
+  c.save(); c.translate(plane.x, plane.y); c.rotate(plane.angle);
+  c.fillStyle = 'rgba(18, 32, 31, .24)'; c.beginPath(); c.ellipse(2, 7, 47, 23, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#e1e8e7'; c.beginPath(); c.moveTo(-43, -7); c.lineTo(-24, -12); c.lineTo(19, -8); c.lineTo(39, 0); c.lineTo(19, 8); c.lineTo(-24, 12); c.lineTo(-43, 7); c.closePath(); c.fill();
+  c.fillStyle = '#6a8991'; c.beginPath(); c.moveTo(-8, -4); c.lineTo(-22, -31); c.lineTo(-10, -32); c.lineTo(12, -5); c.closePath(); c.fill();
+  c.beginPath(); c.moveTo(-8, 4); c.lineTo(-22, 31); c.lineTo(-10, 32); c.lineTo(12, 5); c.closePath(); c.fill();
+  c.fillStyle = '#f3ca48'; c.beginPath(); c.moveTo(28, -5); c.lineTo(47, 0); c.lineTo(28, 5); c.closePath(); c.fill();
+  c.fillStyle = '#243d43'; c.fillRect(-27, -3, 13, 6);
+  c.restore();
 }
 
 function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void {
@@ -341,6 +413,11 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
   c.strokeStyle = 'rgba(245,247,225,.6)'; c.lineWidth = 2; c.strokeRect(x, y, mw, mh);
   c.strokeStyle = 'rgba(112,190,255,.95)'; c.lineWidth = 1.5;
   c.beginPath(); c.ellipse(x + state.storm.x / WORLD_W * mw, y + state.storm.y / WORLD_H * mh, state.storm.radius / WORLD_W * mw, state.storm.radius / WORLD_H * mh, 0, 0, Math.PI * 2); c.stroke();
+  if (state.plane?.active) {
+    const px = x + state.plane.x / WORLD_W * mw;
+    const py = y + state.plane.y / WORLD_H * mh;
+    c.fillStyle = '#ffda5c'; c.beginPath(); c.moveTo(px + 5, py); c.lineTo(px - 3, py - 3); c.lineTo(px - 3, py + 3); c.closePath(); c.fill();
+  }
   for (const player of Object.values(state.players)) {
     if (player.deadFrames > 0) continue;
     c.fillStyle = colorForPlayer(player);
@@ -363,7 +440,7 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
   drawBar(c, left, top, 166, 18, player.health, '#58cb63', 'HP');
   drawBar(c, left, top + 23, 166, 18, player.shield, '#4faeff', 'SHIELD');
   c.fillStyle = 'rgba(16,32,22,.76)'; roundRect(c, left, top + 49, 166, 37, 6); c.fill();
-  c.font = 'bold 11px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(`ELIMS  ${player.kills}`, left + 9, top + 62);
+  c.font = 'bold 11px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(`ELIMS  ${player.kills}   •   COINS ${player.coins ?? 0}`, left + 9, top + 62);
   c.fillStyle = '#d3ddcb'; c.font = '10px system-ui'; c.fillText(`RESPAWNS  ${player.deaths}`, left + 9, top + 76);
 
   const slots = player.weapons ?? [];
@@ -383,10 +460,15 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
     c.fillStyle = selected ? '#29351e' : '#fff'; c.font = 'bold 10px system-ui'; c.fillText(weapon ? (weaponNames[weapon.type] ?? weapon.type) : 'EMPTY', x + slotW / 2, slotY + 24);
     if (weapon) { c.font = '9px system-ui'; c.fillText(`${weapon.ammo} / ${weapon.reserve}`, x + slotW / 2, slotY + 41); }
   }
-  c.fillStyle = 'rgba(15,31,22,.8)'; roundRect(c, width - 184, height - 78, 164, 40, 7); c.fill();
-  c.fillStyle = '#d9e5d0'; c.font = 'bold 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(`WOOD  ${player.wood}`, width - 172, height - 57);
-  c.fillStyle = '#bde3a7'; c.fillRect(width - 105, height - 62, 67, 9);
-  c.fillStyle = '#85532f'; c.fillRect(width - 102, height - 60, 15, 5); c.fillRect(width - 83, height - 60, 15, 5); c.fillRect(width - 64, height - 60, 15, 5);
+  c.fillStyle = 'rgba(15,31,22,.8)'; roundRect(c, width - 198, height - 82, 178, 46, 7); c.fill();
+  c.fillStyle = '#d9e5d0'; c.font = 'bold 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(`WOOD  ${player.wood}`, width - 186, height - 62);
+  c.fillStyle = '#bde3a7'; c.fillRect(width - 112, height - 67, 76, 9);
+  c.fillStyle = '#85532f'; c.fillRect(width - 109, height - 65, 17, 5); c.fillRect(width - 88, height - 65, 17, 5); c.fillRect(width - 67, height - 65, 17, 5);
+  const buffs: string[] = [];
+  if (player.speedBoostFrames > 0) buffs.push(`SPEED ${Math.ceil(player.speedBoostFrames / 20)}s`);
+  if (player.stormGuardFrames > 0) buffs.push(`STORM GUARD ${Math.ceil(player.stormGuardFrames / 20)}s`);
+  if (player.magnetFrames > 0) buffs.push(`MAGNET ${Math.ceil(player.magnetFrames / 20)}s`);
+  if (buffs.length) { c.fillStyle = 'rgba(15,31,22,.78)'; roundRect(c, left, top + 93, 190, 20 + 15 * buffs.length, 6); c.fill(); c.font = 'bold 9px system-ui'; c.fillStyle = '#fff0a6'; c.textAlign = 'left'; buffs.forEach((buff, i) => c.fillText(buff, left + 8, top + 107 + i * 14)); }
 
   const aliveCount = Object.values(state.players).filter((p) => p.deadFrames === 0).length;
   const seconds = Math.max(0, Math.ceil((600 - state.roundFrame) / 20));
@@ -436,6 +518,7 @@ function draw(state: GameState, playerId: string): void {
   for (const item of state.loot ?? []) drawLoot(ctx!, item, state.frame ?? 0);
   for (const wall of state.walls ?? []) drawWall(ctx!, wall);
   for (const bullet of state.bullets ?? []) drawBullet(ctx!, bullet);
+  if (state.plane?.active) drawPlane(ctx!, state.plane);
   const sortedPlayers = Object.values(state.players ?? {}).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   for (const other of sortedPlayers) drawPlayer(ctx!, other, playerId);
   ctx!.restore();
@@ -459,9 +542,16 @@ function draw(state: GameState, playerId: string): void {
         ctx!.fillStyle = '#fff5bf'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.font = 'bold 11px system-ui'; ctx!.fillText(nearby, width / 2, height / 2 + 59);
       }
     }
-    ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 216, height - 22, 432, 16, 5); ctx!.fill();
+    if (player?.inPlane || player?.parachuting) {
+      const title = player.inPlane ? 'SPACE TO JUMP' : 'PARACHUTE DEPLOYED';
+      const subtitle = player.inPlane ? 'Choose your landing spot • steer with WASD' : `Steer with WASD • landing in ${Math.max(0, Math.ceil((player.parachuteFrames ?? 0) / 20))}s`;
+      ctx!.fillStyle = 'rgba(15,31,22,.84)'; roundRect(ctx!, width / 2 - 142, 58, 284, 42, 8); ctx!.fill();
+      ctx!.fillStyle = '#ffe68c'; ctx!.font = '900 12px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.fillText(title, width / 2, 72);
+      ctx!.fillStyle = '#f1f6e9'; ctx!.font = '10px system-ui'; ctx!.fillText(subtitle, width / 2, 87);
+    }
+    ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 230, height - 22, 460, 16, 5); ctx!.fill();
     ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
-    ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS', width / 2, height - 14);
+    ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS  •  SPACE DROP', width / 2, height - 14);
   } else if (state.phase === 'waiting') {
     const allPlayers = Object.values(state.players ?? {});
     const humans = allPlayers.filter((p) => !p.isBot).length;
