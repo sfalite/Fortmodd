@@ -2,6 +2,7 @@ import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchR
 
 const WORLD_W = 4800;
 const WORLD_H = 3600;
+const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 const serverMenu = document.querySelector<HTMLDivElement>('#server-menu');
 const serverList = document.querySelector<HTMLDivElement>('#server-list');
@@ -27,6 +28,17 @@ const keys = controls(canvas, {
 });
 
 let dpr = 1;
+let pickupKeyHeld = false;
+
+// A held interaction input means loot works as soon as the player reaches it,
+// instead of requiring a precisely timed E tap on a network tick.
+window.addEventListener('keydown', (event: KeyboardEvent) => {
+  if (event.key.toLowerCase() === 'e') pickupKeyHeld = true;
+});
+window.addEventListener('keyup', (event: KeyboardEvent) => {
+  if (event.key.toLowerCase() === 'e') pickupKeyHeld = false;
+});
+window.addEventListener('blur', () => { pickupKeyHeld = false; });
 
 function resizeCanvas(): void {
   dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -55,7 +67,7 @@ function getInput() {
     buttons: {
       fire: keys.mouse.down,
       build: keys.pressed('q'),
-      pickup: keys.pressed('e'),
+      pickup: pickupKeyHeld || keys.pressed('e'),
       reload: keys.pressed('r'),
       slot1: keys.pressed('1'),
       slot2: keys.pressed('2'),
@@ -78,7 +90,7 @@ type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy:
 type GameState = {
   players: Record<string, Player>; obstacles: Obstacle[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[];
   storm: { x: number; y: number; radius: number }; frame: number; roundFrame: number; round: number;
-  phase: 'waiting' | 'playing' | 'intermission'; phaseFrame: number;
+  phase: 'waiting' | 'countdown' | 'playing' | 'intermission'; phaseFrame: number;
 };
 
 const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol' };
@@ -433,14 +445,14 @@ function draw(state: GameState, playerId: string): void {
     drawHud(ctx!, state, player, width, height);
     if (player && player.deadFrames === 0) {
       let nearby = '';
-      let nearestDistance = 64 * 64;
+      let nearestDistance = 112 * 112;
       for (const chest of state.chests ?? []) {
         const d = (player.x - chest.x) ** 2 + (player.y - chest.y) ** 2;
-        if (d < nearestDistance) { nearestDistance = d; nearby = 'E  OPEN CHEST'; }
+        if (d < nearestDistance) { nearestDistance = d; nearby = 'HOLD E  OPEN CHEST'; }
       }
       for (const item of state.loot ?? []) {
         const d = (player.x - item.x) ** 2 + (player.y - item.y) ** 2;
-        if (d < nearestDistance) { nearestDistance = d; nearby = `E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; }
+        if (d < nearestDistance) { nearestDistance = d; nearby = `HOLD E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; }
       }
       if (nearby) {
         ctx!.fillStyle = 'rgba(12,25,18,.82)'; roundRect(ctx!, width / 2 - 105, height / 2 + 46, 210, 27, 6); ctx!.fill();
@@ -458,6 +470,9 @@ function draw(state: GameState, playerId: string): void {
       ? 'Waiting for a human player to join'
       : `${humans} human player${humans === 1 ? '' : 's'} • ${bots} bot${bots === 1 ? '' : 's'} fill the match`;
     drawPhaseMessage(ctx!, width, height, 'WAITING FOR PLAYERS...', detail);
+  } else if (state.phase === 'countdown') {
+    const timeLeft = Math.max(0, Math.ceil((MATCH_COUNTDOWN_FRAMES - (state.frame - state.phaseFrame)) / 20));
+    drawPhaseMessage(ctx!, width, height, `MATCH STARTS IN ${timeLeft}`, 'Get ready! The battle begins when the countdown ends.');
   } else {
     const timeLeft = Math.max(0, Math.ceil((200 - (state.frame - state.phaseFrame)) / 20));
     drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `Next round starts soon${timeLeft > 0 ? ` • ${timeLeft}s` : ''} • Player colors change each new round`);
