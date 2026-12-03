@@ -10,11 +10,16 @@ const STORM_START_FRAME = 600; // 30 seconds into each round
 const ROUND_DURATION_FRAMES = 7200; // 6 minutes per round
 const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
 const PLAYER_COLOR_COUNT = 32;
+const BOT_DEFINITIONS = [
+  { id: 'bot_starta', name: 'Starta' },
+  { id: 'bot_bothan', name: 'Bothan' },
+] as const;
 
 const WEAPONS = {
-  pistol:  { label: 'Pistol',  magazine: 12, damage: 18, cooldown: 8,  speed: 24, pellets: 1, spread: 0.035, reload: 28 },
-  rifle:   { label: 'Rifle',   magazine: 30, damage: 12, cooldown: 3,  speed: 27, pellets: 1, spread: 0.045, reload: 38 },
-  shotgun: { label: 'Shotgun', magazine: 5,  damage: 9,  cooldown: 20, speed: 20, pellets: 6, spread: 0.25,  reload: 42 },
+  // Cooldowns are ticks at 20 Hz: pistol 250 ms, rifle 100 ms, shotgun 600 ms.
+  pistol:  { label: 'Pistol',  magazine: 12, damage: 18, cooldown: 5,  speed: 24, pellets: 1, spread: 0.035, reload: 28 },
+  rifle:   { label: 'Rifle',   magazine: 30, damage: 12, cooldown: 2,  speed: 27, pellets: 1, spread: 0.045, reload: 38 },
+  shotgun: { label: 'Shotgun', magazine: 5,  damage: 9,  cooldown: 12, speed: 20, pellets: 6, spread: 0.25,  reload: 42 },
 } as const;
 
 type WeaponType = keyof typeof WEAPONS;
@@ -208,9 +213,8 @@ function humanPlayerCount(state: FortmoddState): number {
 }
 
 function desiredBotCount(humans: number): number {
-  if (humans === 1) return 10;
-  if (humans === 2) return 5;
-  return 0;
+  // Two named opponents fill solo/duo rooms; remove both once 3+ humans are present.
+  return humans > 0 && humans < 3 ? BOT_DEFINITIONS.length : 0;
 }
 
 function makePlayer(state: FortmoddState, id: string, name: string, isBot: boolean, ctx: any): Player {
@@ -254,20 +258,24 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
 
 function syncBots(state: FortmoddState, ctx: any): void {
   const desired = desiredBotCount(humanPlayerCount(state));
-  const desiredIds: string[] = [];
-  for (let index = 1; index <= desired; index += 1) {
-    desiredIds.push(`bot_${String(index).padStart(2, '0')}`);
-  }
+  const desiredIds: string[] = BOT_DEFINITIONS.slice(0, desired).map((bot) => bot.id);
+  const removedBotIds: string[] = [];
 
   const currentBotIds = Object.keys(state.players).filter((id) => state.players[id].isBot).sort();
   for (const id of currentBotIds) {
-    if (!desiredIds.includes(id)) delete state.players[id];
+    if (!desiredIds.includes(id)) {
+      delete state.players[id];
+      removedBotIds.push(id);
+    }
+  }
+  if (removedBotIds.length) {
+    state.bullets = state.bullets.filter((bullet) => !removedBotIds.includes(bullet.owner));
   }
 
-  for (let index = 0; index < desiredIds.length; index += 1) {
-    const id = desiredIds[index];
-    if (!state.players[id]) {
-      state.players[id] = makePlayer(state, id, `Bot ${String(index + 1).padStart(2, '0')}`, true, ctx);
+  for (let index = 0; index < desired; index += 1) {
+    const bot = BOT_DEFINITIONS[index];
+    if (!state.players[bot.id]) {
+      state.players[bot.id] = makePlayer(state, bot.id, bot.name, true, ctx);
     }
   }
 }
@@ -293,7 +301,7 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
     for (const otherId of ids) {
       if (otherId === id) continue;
       const other = state.players[otherId];
-      if (other.deadFrames > 0) continue;
+      if (other.deadFrames > 0 || other.isBot) continue;
       const d = distanceSquared(bot.x, bot.y, other.x, other.y);
       if (d < targetDistance) {
         targetDistance = d;
@@ -651,7 +659,9 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '3',
+  version: '4',
+  // Predict the whole deterministic world so locally fired shots and hits respond immediately.
+  predict: 'world',
   tickRate: 20,
   maxPlayers: 32,
   input: {
@@ -806,13 +816,13 @@ export default defineSim({
       }
 
       if (player.slot1 && !player.prevSlot1 && player.weapons[0]) {
-        player.activeSlot = 0; player.reloading = false; player.reloadFrames = 0;
+        player.activeSlot = 0; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
       if (player.slot2 && !player.prevSlot2 && player.weapons[1]) {
-        player.activeSlot = 1; player.reloading = false; player.reloadFrames = 0;
+        player.activeSlot = 1; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
       if (player.slot3 && !player.prevSlot3 && player.weapons[2]) {
-        player.activeSlot = 2; player.reloading = false; player.reloadFrames = 0;
+        player.activeSlot = 2; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
       if (player.pickup && !player.prevPickup) tryPickup(state, player, ctx);
       if (player.build && !player.prevBuild) placeWall(state, player);
