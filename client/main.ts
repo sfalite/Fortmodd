@@ -66,7 +66,7 @@ function getInput() {
 
 type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun'; ammo: number; reserve: number };
 type Player = {
-  id: string; name: string; x: number; y: number; aim: number; health: number; shield: number;
+  id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number;
   deadFrames: number; kills: number; deaths: number; colorIndex: number; wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean;
 };
@@ -450,8 +450,13 @@ function draw(state: GameState, playerId: string): void {
     ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
     ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS', width / 2, height - 14);
   } else if (state.phase === 'waiting') {
-    const count = Object.keys(state.players ?? {}).length;
-    drawPhaseMessage(ctx!, width, height, 'WAITING FOR PLAYERS...', `${count}/3 players connected • The match starts when 3 players join`);
+    const allPlayers = Object.values(state.players ?? {});
+    const humans = allPlayers.filter((p) => !p.isBot).length;
+    const bots = allPlayers.filter((p) => p.isBot).length;
+    const detail = humans === 0
+      ? 'Waiting for a human player to join'
+      : `${humans} human player${humans === 1 ? '' : 's'} • ${bots} bot${bots === 1 ? '' : 's'} fill the match`;
+    drawPhaseMessage(ctx!, width, height, 'WAITING FOR PLAYERS...', detail);
   } else {
     const timeLeft = Math.max(0, Math.ceil((200 - (state.frame - state.phaseFrame)) / 20));
     drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `Next round starts soon${timeLeft > 0 ? ` • ${timeLeft}s` : ''} • Player colors change each new round`);
@@ -573,7 +578,7 @@ async function showServerMenu(fromStart: boolean): Promise<void> {
   quickPlayButton && (quickPlayButton.hidden = !firstScreen);
   returnMatchButton && (returnMatchButton.hidden = firstScreen);
   if (menuDescription) menuDescription.textContent = firstScreen
-    ? 'Choose a region or join a live Fortmodd server. Matches begin when at least 3 players are connected.'
+    ? 'Choose a region or join a live Fortmodd server. Bots fill smaller matches: 10 bots for 1 player, 5 for 2, and none for 3+.'
     : 'Browse the available Fortmodd rooms and switch regions without leaving the game.';
   setMenuVisibility(true);
   await refreshServerList();
