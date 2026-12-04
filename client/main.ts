@@ -128,11 +128,12 @@ window.addEventListener('pointerdown', (event: PointerEvent) => {
     }
   }
   const localPlayer = latestGameState?.players?.[currentGame?.player ?? ''];
+  const localVisualOffset = localPlayer && latestGameState ? visualOffsetForPlayer(latestGameState, localPlayer, performance.now()) : { x: 0, y: 0 };
   if (event.target === canvas && buildModeActive && serverMenu?.hidden && latestGameState?.phase === 'playing' && localPlayer && !localPlayer.eliminated && localPlayer.deadFrames === 0 && !localPlayer.inPlane && !localPlayer.parachuting) {
     if (pendingBuildConfirmFrames > 0) pendingBuildConfirmReleaseFrames = 3;
     pendingBuildConfirmFrames = INPUT_LATCH_FRAMES;
     const zoom = width < 520 ? 0.85 : 1;
-    pendingBuildCursor = { x: localPlayer.x + (x - width / 2) / zoom, y: localPlayer.y + (y - height / 2) / zoom };
+    pendingBuildCursor = { x: localPlayer.x + localVisualOffset.x + (x - width / 2) / zoom, y: localPlayer.y + localVisualOffset.y + (y - height / 2) / zoom };
     event.preventDefault();
     event.stopImmediatePropagation();
   }
@@ -181,9 +182,10 @@ function getInput() {
   const width = canvas!.clientWidth || window.innerWidth;
   const height = canvas!.clientHeight || window.innerHeight;
   const localPlayer = latestGameState?.players?.[currentGame?.player ?? ''];
+  const localVisualOffset = localPlayer && latestGameState ? visualOffsetForPlayer(latestGameState, localPlayer, performance.now()) : { x: 0, y: 0 };
   const zoom = width < 520 ? 0.85 : 1;
-  const cursorWorldX = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.x : localPlayer ? localPlayer.x + (keys.mouse.x - width / 2) / zoom : WORLD_W / 2;
-  const cursorWorldY = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.y : localPlayer ? localPlayer.y + (keys.mouse.y - height / 2) / zoom : WORLD_H / 2;
+  const cursorWorldX = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.x : localPlayer ? localPlayer.x + localVisualOffset.x + (keys.mouse.x - width / 2) / zoom : WORLD_W / 2;
+  const cursorWorldY = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.y : localPlayer ? localPlayer.y + localVisualOffset.y + (keys.mouse.y - height / 2) / zoom : WORLD_H / 2;
   if (pendingBuildConfirmFrames === 0) pendingBuildCursor = null;
   return {
     move: [Math.max(-127, Math.min(127, Math.round(movement[0] * 127))), Math.max(-127, Math.min(127, Math.round(movement[1] * 127)))] as [number, number],
@@ -230,6 +232,289 @@ type GameState = {
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
 };
 
+type VisualCorrection = {
+  lastX: number; lastY: number; lastAt: number; lastFrame: number;
+  offsetX: number; offsetY: number; offsetAt: number;
+  modeKey: string;
+};
+type PlaneVisualCorrection = {
+  lastX: number; lastY: number; lastAt: number; lastFrame: number;
+  offsetX: number; offsetY: number; offsetAt: number;
+  active: boolean;
+};
+
+// Do not run a second prediction timeline on top of modd.io's predict:'world'.
+// Only soften visually impossible position corrections, based on simulation-frame
+// deltas (not packet arrival time), so network jitter cannot inflate the threshold.
+// The physics/state remain untouched; every offset below is renderer-only.
+const CORRECTION_BLEND_MS = 105;
+const PLAYER_MAX_STEP_PER_FRAME = 12.5;
+const PLANE_MAX_STEP_PER_FRAME = 45;
+const playerVisualCorrections = new Map<string, VisualCorrection>();
+let planeVisualCorrection: PlaneVisualCorrection | null = null;
+let correctionPhaseKey = '';
+
+function correctionOffset(filter: { offsetX: number; offsetY: number; offsetAt: number }, now: number): { x: number; y: number } {
+  const age = Math.max(0, now - filter.offsetAt);
+  const weight = Math.exp(-age / CORRECTION_BLEND_MS);
+  return { x: filter.offsetX * weight, y: filter.offsetY * weight };
+}
+
+function captureRenderCorrections(state: GameState): void {
+  const now = performance.now();
+  const frame = state.frame ?? 0;
+  const phaseKey = `${state.phase}:${state.round}`;
+  if (phaseKey !== correctionPhaseKey) {
+    playerVisualCorrections.clear();
+    planeVisualCorrection = null;
+    correctionPhaseKey = phaseKey;
+  }
+
+  const present = new Set<string>();
+  for (const [id, player] of Object.entries(state.players ?? {})) {
+    present.add(id);
+    const modeKey = `${!!player.eliminated}:${(player.deadFrames ?? 0) > 0}:${!!player.inPlane}:${!!player.parachuting}`;
+    const filter = playerVisualCorrections.get(id);
+    if (!filter) {
+      playerVisualCorrections.set(id, {
+        lastX: player.x, lastY: player.y, lastAt: now, lastFrame: frame,
+        offsetX: 0, offsetY: 0, offsetAt: now, modeKey,
+      });
+      continue;
+    }
+
+    const frameDelta = Math.max(1, Math.min(12, frame - filter.lastFrame));
+    const statusChanged = filter.modeKey !== modeKey;
+    // Flight passengers follow a shared plane correction in the renderer below.
+    // Their individual positions must never get a separate smoothing filter.
+    if (statusChanged || player.inPlane || (state.plane?.active && filter.modeKey.split(':')[2] === 'true')) {
+      filter.offsetX = 0; filter.offsetY = 0; filter.offsetAt = now;
+    } else {
+      const distance = Math.hypot(player.x - filter.lastX, player.y - filter.lastY);
+      const snapThreshold = PLAYER_MAX_STEP_PER_FRAME * frameDelta + 5;
+      // Normal movement is at most about 10.2 world units per simulation tick. A
+      // larger delta on one update is treated as reconciliation/network correction.
+      // Frame-based thresholds stay stable when browser or network delivery is late.
+      if (distance > snapThreshold && distance < 1400) {
+        const oldOffset = correctionOffset(filter, now);
+        filter.offsetX = filter.lastX + oldOffset.x - player.x;
+        filter.offsetY = filter.lastY + oldOffset.y - player.y;
+        filter.offsetAt = now;
+      }
+    }
+    filter.lastX = player.x;
+    filter.lastY = player.y;
+    filter.lastAt = now;
+    filter.lastFrame = frame;
+    filter.modeKey = modeKey;
+  }
+  for (const id of Array.from(playerVisualCorrections.keys())) {
+    if (!present.has(id)) playerVisualCorrections.delete(id);
+  }
+
+  const plane = state.plane;
+  if (!plane) { planeVisualCorrection = null; return; }
+  if (!planeVisualCorrection || planeVisualCorrection.active !== !!plane.active || phaseKey !== correctionPhaseKey) {
+    planeVisualCorrection = { lastX: plane.x, lastY: plane.y, lastAt: now, lastFrame: frame, offsetX: 0, offsetY: 0, offsetAt: now, active: !!plane.active };
+    return;
+  }
+  const planeFilter = planeVisualCorrection;
+  const planeFrameDelta = Math.max(1, Math.min(12, frame - planeFilter.lastFrame));
+  if (plane.active && planeFilter.active) {
+    const distance = Math.hypot(plane.x - planeFilter.lastX, plane.y - planeFilter.lastY);
+    const snapThreshold = PLANE_MAX_STEP_PER_FRAME * planeFrameDelta + 8;
+    if (distance > snapThreshold && distance < 1800) {
+      const oldOffset = correctionOffset(planeFilter, now);
+      planeFilter.offsetX = planeFilter.lastX + oldOffset.x - plane.x;
+      planeFilter.offsetY = planeFilter.lastY + oldOffset.y - plane.y;
+      planeFilter.offsetAt = now;
+    }
+  } else {
+    planeFilter.offsetX = 0; planeFilter.offsetY = 0; planeFilter.offsetAt = now;
+  }
+  planeFilter.lastX = plane.x;
+  planeFilter.lastY = plane.y;
+  planeFilter.lastAt = now;
+  planeFilter.lastFrame = frame;
+}
+
+function visualOffsetForPlayer(state: GameState, player: Player, now: number): { x: number; y: number } {
+  if (player.inPlane && state.plane?.active && planeVisualCorrection?.active) {
+    return correctionOffset(planeVisualCorrection, now);
+  }
+  const filter = playerVisualCorrections.get(player.id);
+  const modeKey = `${!!player.eliminated}:${(player.deadFrames ?? 0) > 0}:${!!player.inPlane}:${!!player.parachuting}`;
+  if (filter && filter.modeKey === modeKey) return correctionOffset(filter, now);
+  return { x: 0, y: 0 };
+}
+
+function makeStableRenderState(state: GameState, localId: string, now: number): GameState {
+  const planeOffset = state.plane?.active && planeVisualCorrection?.active
+    ? correctionOffset(planeVisualCorrection, now)
+    : { x: 0, y: 0 };
+  let renderPlane = state.plane;
+  if (state.plane?.active && (Math.abs(planeOffset.x) > 0.01 || Math.abs(planeOffset.y) > 0.01)) {
+    renderPlane = { ...state.plane, x: state.plane.x + planeOffset.x, y: state.plane.y + planeOffset.y };
+  }
+
+  let renderPlayers: Record<string, Player> | null = null;
+  for (const [id, player] of Object.entries(state.players ?? {})) {
+    let offset = { x: 0, y: 0 };
+    // Preserve predict:'world' for simulation and inputs. A renderer-only offset
+    // also smooths exceptional reconciliation jumps on the local avatar; ordinary
+    // movement is never filtered. Passengers always share the plane's exact offset.
+    offset = visualOffsetForPlayer(state, player, now);
+    if (Math.abs(offset.x) > 0.01 || Math.abs(offset.y) > 0.01) {
+      if (!renderPlayers) renderPlayers = { ...state.players };
+      renderPlayers[id] = { ...player, x: player.x + offset.x, y: player.y + offset.y };
+    }
+  }
+  if (!renderPlayers && renderPlane === state.plane) return state;
+  return { ...state, plane: renderPlane, players: renderPlayers ?? state.players };
+}
+
+const RENDER_BUCKET_SIZE = 384;
+type SpatialBucketIndex = { buckets: Map<string, string[]> };
+type SpatialCollectionSignature = { length: number; firstId: string; lastId: string; fingerprint: string };
+type SceneSpatialIndexes = {
+  round: number;
+  signatures: { obstacles: SpatialCollectionSignature; chests: SpatialCollectionSignature; loot: SpatialCollectionSignature; walls: SpatialCollectionSignature };
+  obstacles: SpatialBucketIndex;
+  chests: SpatialBucketIndex;
+  loot: SpatialBucketIndex;
+  walls: SpatialBucketIndex;
+  current: {
+    obstacles: Map<string, Obstacle>;
+    chests: Map<string, Chest>;
+    loot: Map<string, Loot>;
+    walls: Map<string, Wall>;
+  };
+};
+let sceneSpatialIndexes: SceneSpatialIndexes | null = null;
+function bucketKey(x: number, y: number): string { return `${x},${y}`; }
+function buildSpatialBucketIndex<T extends { id: string }>(items: T[], boundsFor: (item: T) => Rect): SpatialBucketIndex {
+  const buckets = new Map<string, string[]>();
+  for (const item of items) {
+    const bounds = boundsFor(item);
+    const minCellX = Math.floor(bounds.x / RENDER_BUCKET_SIZE);
+    const maxCellX = Math.floor((bounds.x + Math.max(0, bounds.w)) / RENDER_BUCKET_SIZE);
+    const minCellY = Math.floor(bounds.y / RENDER_BUCKET_SIZE);
+    const maxCellY = Math.floor((bounds.y + Math.max(0, bounds.h)) / RENDER_BUCKET_SIZE);
+    for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+      for (let cellY = minCellY; cellY <= maxCellY; cellY += 1) {
+        const key = bucketKey(cellX, cellY);
+        const list = buckets.get(key);
+        if (list) list.push(item.id); else buckets.set(key, [item.id]);
+      }
+    }
+  }
+  return { buckets };
+}
+function querySpatialBucketIndex(index: SpatialBucketIndex, view: WorldViewport, padding = 0): string[] {
+  const minCellX = Math.floor((view.minX - padding) / RENDER_BUCKET_SIZE);
+  const maxCellX = Math.floor((view.maxX + padding) / RENDER_BUCKET_SIZE);
+  const minCellY = Math.floor((view.minY - padding) / RENDER_BUCKET_SIZE);
+  const maxCellY = Math.floor((view.maxY + padding) / RENDER_BUCKET_SIZE);
+  const seen = new Set<string>();
+  for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+    for (let cellY = minCellY; cellY <= maxCellY; cellY += 1) {
+      const list = index.buckets.get(bucketKey(cellX, cellY));
+      if (list) for (const id of list) seen.add(id);
+    }
+  }
+  return Array.from(seen);
+}
+function querySpatialItems<T extends { id: string }>(index: SpatialBucketIndex, current: Map<string, T>, view: WorldViewport, padding = 0): T[] {
+  const result: T[] = [];
+  for (const id of querySpatialBucketIndex(index, view, padding)) {
+    const item = current.get(id);
+    if (item) result.push(item);
+  }
+  return result;
+}
+function spatialSignature<T extends { id: string }>(items: T[], boundsFor: (item: T) => Rect): SpatialCollectionSignature {
+  // Hash stable IDs plus the grid cells touched by each object's bounds. A moving
+  // loot stack only rebuilds the index when it crosses a cell, not every small step.
+  let hash = 2166136261;
+  const mix = (value: string) => {
+    for (let i = 0; i < value.length; i += 1) {
+      hash ^= value.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= 124;
+    hash = Math.imul(hash, 16777619);
+  };
+  for (const item of items) {
+    const bounds = boundsFor(item);
+    mix(item.id);
+    mix(String(Math.floor(bounds.x / RENDER_BUCKET_SIZE)));
+    mix(String(Math.floor(bounds.y / RENDER_BUCKET_SIZE)));
+    mix(String(Math.floor((bounds.x + Math.max(0, bounds.w)) / RENDER_BUCKET_SIZE)));
+    mix(String(Math.floor((bounds.y + Math.max(0, bounds.h)) / RENDER_BUCKET_SIZE)));
+  }
+  return {
+    length: items.length,
+    firstId: items.length ? items[0].id : '',
+    lastId: items.length ? items[items.length - 1].id : '',
+    fingerprint: (hash >>> 0).toString(36),
+  };
+}
+function sameSpatialSignature(a: SpatialCollectionSignature, b: SpatialCollectionSignature): boolean {
+  return a.length === b.length && a.firstId === b.firstId && a.lastId === b.lastId && a.fingerprint === b.fingerprint;
+}
+function fillCurrentMap<T extends { id: string }>(map: Map<string, T>, items: T[]): void {
+  map.clear();
+  for (const item of items) map.set(item.id, item);
+}
+function refreshSceneSpatialIndexes(state: GameState): void {
+  const obstacles = state.obstacles ?? [];
+  const chests = state.chests ?? [];
+  const loot = state.loot ?? [];
+  const walls = state.walls ?? [];
+  const obstacleBounds = (o: Obstacle): Rect => {
+    const round = ['tree', 'rock', 'cactus', 'bush'].includes(o.kind);
+    const radius = round ? (o.r ?? 24) + 28 : 28;
+    const x = round ? o.x - radius : o.x - 28;
+    const y = round ? o.y - radius : o.y - 28;
+    return { x, y, w: round ? radius * 2 : (o.w ?? 60) + 56, h: round ? radius * 2 : (o.h ?? 60) + 56 };
+  };
+  const chestBounds = (o: Chest): Rect => ({ x: o.x - 30, y: o.y - 30, w: 60, h: 60 });
+  const lootBounds = (o: Loot): Rect => ({ x: o.x - 24, y: o.y - 24, w: 48, h: 48 });
+  const wallBounds = (o: Wall): Rect => ({ x: o.x - 6, y: o.y - 6, w: o.w + 12, h: o.h + 24 });
+  const signatures = {
+    obstacles: spatialSignature(obstacles, obstacleBounds),
+    chests: spatialSignature(chests, chestBounds),
+    loot: spatialSignature(loot, lootBounds),
+    walls: spatialSignature(walls, wallBounds),
+  };
+  const buildObstacles = () => buildSpatialBucketIndex(obstacles, obstacleBounds);
+  const buildChests = () => buildSpatialBucketIndex(chests, chestBounds);
+  const buildLoot = () => buildSpatialBucketIndex(loot, lootBounds);
+  const buildWalls = () => buildSpatialBucketIndex(walls, wallBounds);
+
+  // The SDK can hand the renderer a fresh interpolated object graph on each
+  // frame. Bucket membership is based on stable IDs/positions, while a small
+  // reusable ID map points to the current live objects so HP/loot changes render.
+  if (!sceneSpatialIndexes || sceneSpatialIndexes.round !== state.round) {
+    sceneSpatialIndexes = {
+      round: state.round,
+      signatures,
+      obstacles: buildObstacles(), chests: buildChests(), loot: buildLoot(), walls: buildWalls(),
+      current: { obstacles: new Map(), chests: new Map(), loot: new Map(), walls: new Map() },
+    };
+  } else {
+    const current = sceneSpatialIndexes;
+    if (!sameSpatialSignature(current.signatures.obstacles, signatures.obstacles)) current.obstacles = buildObstacles();
+    if (!sameSpatialSignature(current.signatures.chests, signatures.chests)) current.chests = buildChests();
+    if (!sameSpatialSignature(current.signatures.loot, signatures.loot)) current.loot = buildLoot();
+    if (!sameSpatialSignature(current.signatures.walls, signatures.walls)) current.walls = buildWalls();
+    current.signatures = signatures;
+  }
+  fillCurrentMap(sceneSpatialIndexes.current.obstacles, obstacles);
+  fillCurrentMap(sceneSpatialIndexes.current.chests, chests);
+  fillCurrentMap(sceneSpatialIndexes.current.loot, loot);
+  fillCurrentMap(sceneSpatialIndexes.current.walls, walls);
+}
 type WorldViewport = { minX: number; maxX: number; minY: number; maxY: number };
 function makeWorldViewport(camX: number, camY: number, width: number, height: number, zoom: number): WorldViewport {
   return { minX: camX - width / (2 * zoom), maxX: camX + width / (2 * zoom), minY: camY - height / (2 * zoom), maxY: camY + height / (2 * zoom) };
@@ -737,11 +1022,16 @@ function buildingWallRects(building: Obstacle): Rect[] {
 }
 
 function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number, camY: number, width: number, height: number, zoom: number): void {
-  // The playable island floats in an ocean that extends beyond the visible map edges.
+  // Draw ocean waves only in the water. Previously waves were also stroked across
+  // the island and then covered by land, wasting hundreds of canvas operations/frame.
   c.fillStyle = '#147fa5'; c.fillRect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
   c.save();
+  c.beginPath();
+  c.rect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
+  traceLandShape(c);
+  c.clip('evenodd');
   const oceanTime = performance.now() * 0.001;
-  const waveStep = 150;
+  const waveStep = 190;
   const minX = Math.floor((camX - width / (2 * zoom)) / waveStep) * waveStep;
   const maxX = camX + width / (2 * zoom) + waveStep;
   const minY = Math.floor((camY - height / (2 * zoom)) / waveStep) * waveStep;
@@ -1285,40 +1575,52 @@ const minimapLegend = [
   { kind: 'wetlands', label: 'Wetlands', color: '#789e79' },
 ] as const;
 
-function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: string, width: number): void {
-  const mw = width < 520 ? 128 : 174;
-  const mh = mw * WORLD_H / WORLD_W;
-  const x = width - mw - 18;
-  const y = 18;
-  const mapBottom = y + mh;
-  c.save();
-  c.fillStyle = 'rgba(15,31,22,.92)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 116, 9); c.fill();
-  c.fillStyle = '#147fa5'; c.fillRect(x, y, mw, mh);
-  c.fillStyle = '#70b957'; c.fillRect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H);
-  c.save(); c.beginPath(); c.rect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H); c.clip();
-  for (const biome of state.biomes ?? []) {
-    c.save(); c.translate(x + biome.x / WORLD_W * mw, y + biome.y / WORLD_H * mh); c.rotate(biome.rotation); c.fillStyle = biomePalette(biome.kind).minimap; c.beginPath(); c.ellipse(0, 0, biome.rx / WORLD_W * mw, biome.ry / WORLD_H * mh, 0, 0, Math.PI * 2); c.fill(); c.restore();
-  }
-  c.restore();
+type MinimapBaseCache = { key: string; canvas: HTMLCanvasElement };
+let minimapBaseCache: MinimapBaseCache | null = null;
+function getMinimapBase(state: GameState, mw: number, mh: number): HTMLCanvasElement {
+  const obstacles = state.obstacles ?? [];
+  const chests = state.chests ?? [];
+  const firstObstacle = obstacles[0]?.id ?? '';
+  const lastObstacle = obstacles[obstacles.length - 1]?.id ?? '';
+  const firstChest = chests[0]?.id ?? '';
+  const lastChest = chests[chests.length - 1]?.id ?? '';
+  const key = `${state.round}:${mw}:${mh}:${obstacles.length}:${firstObstacle}:${lastObstacle}:${chests.length}:${firstChest}:${lastChest}:${state.biomes?.length ?? 0}`;
+  if (minimapBaseCache?.key === key) return minimapBaseCache.canvas;
 
-  // The minimap mirrors every static map feature with a color that matches the legend.
-  // Rectangular structures store their top-left coordinates; nature props store their centers.
-  for (const obstacle of state.obstacles ?? []) {
+  const canvas = document.createElement('canvas');
+  canvas.width = mw; canvas.height = mh;
+  const m = canvas.getContext('2d');
+  if (!m) return canvas;
+  m.fillStyle = '#147fa5'; m.fillRect(0, 0, mw, mh);
+  const landX = LAND_MARGIN / WORLD_W * mw;
+  const landY = LAND_MARGIN / WORLD_H * mh;
+  const landW = (WORLD_W - 2 * LAND_MARGIN) / WORLD_W * mw;
+  const landH = (WORLD_H - 2 * LAND_MARGIN) / WORLD_H * mh;
+  m.fillStyle = '#70b957'; m.fillRect(landX, landY, landW, landH);
+  m.save(); m.beginPath(); m.rect(landX, landY, landW, landH); m.clip();
+  for (const biome of state.biomes ?? []) {
+    m.save(); m.translate(biome.x / WORLD_W * mw, biome.y / WORLD_H * mh); m.rotate(biome.rotation);
+    m.fillStyle = biomePalette(biome.kind).minimap; m.beginPath();
+    m.ellipse(0, 0, biome.rx / WORLD_W * mw, biome.ry / WORLD_H * mh, 0, 0, Math.PI * 2); m.fill(); m.restore();
+  }
+  m.restore();
+
+  // Static markers are rasterized only when a map is generated or a structure/chest is removed.
+  for (const obstacle of obstacles) {
     const rectLike = !['tree', 'rock', 'cactus', 'bush'].includes(obstacle.kind);
     const w = obstacle.w ?? 60;
     const h = obstacle.h ?? 60;
     const cx = obstacle.x + (rectLike ? w / 2 : 0);
     const cy = obstacle.y + (rectLike ? h / 2 : 0);
-    const mx = x + (cx / WORLD_W) * mw;
-    const my = y + (cy / WORLD_H) * mh;
+    const mx = (cx / WORLD_W) * mw;
+    const my = (cy / WORLD_H) * mh;
     if (obstacle.kind === 'lake' || obstacle.kind === 'farm') {
       const sw = Math.max(2, (w / WORLD_W) * mw);
       const sh = Math.max(2, (h / WORLD_H) * mh);
-      c.fillStyle = obstacle.kind === 'lake' ? 'rgba(77,169,197,.95)' : 'rgba(201,215,122,.9)';
-      c.fillRect(mx - sw / 2, my - sh / 2, sw, sh);
-      continue;
+      m.fillStyle = obstacle.kind === 'lake' ? 'rgba(77,169,197,.95)' : 'rgba(201,215,122,.9)';
+      m.fillRect(mx - sw / 2, my - sh / 2, sw, sh); continue;
     }
-    const color = obstacle.kind === 'building' ? (obstacle.buildingStyle === 'warehouse' || obstacle.buildingStyle === 'hangar' ? '#a9b6bd' : '#d68d55')
+    m.fillStyle = obstacle.kind === 'building' ? (obstacle.buildingStyle === 'warehouse' || obstacle.buildingStyle === 'hangar' ? '#a9b6bd' : '#d68d55')
       : obstacle.kind === 'house' ? '#d68d55'
       : obstacle.kind === 'warehouse' ? '#a9b6bd'
       : obstacle.kind === 'tower' ? '#e5dcff'
@@ -1328,22 +1630,33 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
       : obstacle.kind === 'cactus' ? '#3a884d'
       : obstacle.kind === 'rock' ? (obstacle.biome === 'desert' ? '#b99e6d' : '#e1e6df')
       : '#43a857';
-    c.fillStyle = color;
     if (rectLike) {
       const size = obstacle.kind === 'warehouse' || obstacle.kind === 'building' ? 3.1 : obstacle.kind === 'tower' ? 2.7 : 2.3;
-      if (obstacle.kind === 'building') { c.fillRect(mx - Math.max(1.2, w / WORLD_W * mw / 2), my - Math.max(1.1, h / WORLD_H * mh / 2), Math.max(size, w / WORLD_W * mw), Math.max(size, h / WORLD_H * mh)); }
-      else c.fillRect(mx - size / 2, my - size / 2, size, size);
+      if (obstacle.kind === 'building') m.fillRect(mx - Math.max(1.2, w / WORLD_W * mw / 2), my - Math.max(1.1, h / WORLD_H * mh / 2), Math.max(size, w / WORLD_W * mw), Math.max(size, h / WORLD_H * mh));
+      else m.fillRect(mx - size / 2, my - size / 2, size, size);
     } else {
-      c.beginPath(); c.arc(mx, my, obstacle.kind === 'tree' ? 1.35 : 1.05, 0, Math.PI * 2); c.fill();
+      m.beginPath(); m.arc(mx, my, obstacle.kind === 'tree' ? 1.35 : 1.05, 0, Math.PI * 2); m.fill();
     }
   }
-
-  for (const chest of state.chests ?? []) {
-    const mx = x + (chest.x / WORLD_W) * mw;
-    const my = y + (chest.y / WORLD_H) * mh;
-    c.fillStyle = '#ffe16b'; c.fillRect(mx - 1.55, my - 1.55, 3.1, 3.1);
-    c.strokeStyle = 'rgba(63,45,14,.9)'; c.lineWidth = .45; c.strokeRect(mx - 1.55, my - 1.55, 3.1, 3.1);
+  for (const chest of chests) {
+    const mx = (chest.x / WORLD_W) * mw;
+    const my = (chest.y / WORLD_H) * mh;
+    m.fillStyle = '#ffe16b'; m.fillRect(mx - 1.55, my - 1.55, 3.1, 3.1);
+    m.strokeStyle = 'rgba(63,45,14,.9)'; m.lineWidth = .45; m.strokeRect(mx - 1.55, my - 1.55, 3.1, 3.1);
   }
+  minimapBaseCache = { key, canvas };
+  return canvas;
+}
+
+function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: string, width: number): void {
+  const mw = width < 520 ? 128 : 174;
+  const mh = mw * WORLD_H / WORLD_W;
+  const x = width - mw - 18;
+  const y = 18;
+  const mapBottom = y + mh;
+  c.save();
+  c.fillStyle = 'rgba(15,31,22,.92)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 116, 9); c.fill();
+  c.drawImage(getMinimapBase(state, mw, mh), x, y, mw, mh);
 
   for (const item of state.loot ?? []) {
     const mx = x + (item.x / WORLD_W) * mw;
@@ -1566,19 +1879,30 @@ function draw(state: GameState, playerId: string): void {
     const eventMaxY = Math.max(event.y, event.endY ?? event.y) + event.radius + 560;
     if (isWorldRectVisible(viewport, eventMinX, eventMinY, eventMaxX - eventMinX, eventMaxY - eventMinY)) drawDynamicEvent(ctx!, state);
   }
-  for (const obstacle of state.obstacles ?? []) {
+  const visibleObstacles = sceneSpatialIndexes
+    ? querySpatialItems(sceneSpatialIndexes.obstacles, sceneSpatialIndexes.current.obstacles, viewport, 24)
+    : (state.obstacles ?? []);
+  for (const obstacle of visibleObstacles) {
     if (!isObstacleVisible(viewport, obstacle)) continue;
     drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle);
   }
   for (const piece of state.debris ?? []) if (isWorldPointVisible(viewport, piece.x, piece.y, piece.size + 8)) drawDebris(ctx!, piece);
-  for (const chest of state.chests ?? []) if (isWorldPointVisible(viewport, chest.x, chest.y, 28)) drawChest(ctx!, chest);
-  for (const item of state.loot ?? []) if (isWorldPointVisible(viewport, item.x, item.y, 20)) drawLoot(ctx!, item, state.frame ?? 0);
-  for (const wall of state.walls ?? []) if (isWorldRectVisible(viewport, wall.x, wall.y, wall.w, wall.h + 18, 4)) drawWall(ctx!, wall);
+  const visibleChests = sceneSpatialIndexes ? querySpatialItems(sceneSpatialIndexes.chests, sceneSpatialIndexes.current.chests, viewport, 28) : (state.chests ?? []);
+  for (const chest of visibleChests) if (isWorldPointVisible(viewport, chest.x, chest.y, 28)) drawChest(ctx!, chest);
+  const visibleLoot = sceneSpatialIndexes ? querySpatialItems(sceneSpatialIndexes.loot, sceneSpatialIndexes.current.loot, viewport, 20) : (state.loot ?? []);
+  for (const item of visibleLoot) if (isWorldPointVisible(viewport, item.x, item.y, 20)) drawLoot(ctx!, item, state.frame ?? 0);
+  const visibleWalls = sceneSpatialIndexes ? querySpatialItems(sceneSpatialIndexes.walls, sceneSpatialIndexes.current.walls, viewport, 4) : (state.walls ?? []);
+  for (const wall of visibleWalls) if (isWorldRectVisible(viewport, wall.x, wall.y, wall.w, wall.h + 18, 4)) drawWall(ctx!, wall);
   for (const bullet of state.bullets ?? []) if (isWorldPointVisible(viewport, bullet.x, bullet.y, Math.max(28, Math.hypot(bullet.vx, bullet.vy)))) drawBullet(ctx!, bullet);
   for (const explosion of state.explosions ?? []) if (isWorldPointVisible(viewport, explosion.x, explosion.y, explosion.radius + 8)) drawExplosion(ctx!, explosion);
   if (state.plane?.active && isWorldPointVisible(viewport, state.plane.x, state.plane.y, 60)) drawPlane(ctx!, state.plane);
-  const sortedPlayers = Object.values(state.players ?? {}).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  for (const other of sortedPlayers) if (isWorldPointVisible(viewport, other.x, other.y, 52)) drawPlayer(ctx!, other, playerId);
+  // Player ordering is stable enough without allocating and sorting the full list on every rendered frame.
+  // Draw remotes first and the local avatar last so its presentation remains clear.
+  for (const other of Object.values(state.players ?? {})) {
+    if (other.id !== playerId && isWorldPointVisible(viewport, other.x, other.y, 52)) drawPlayer(ctx!, other, playerId);
+  }
+  const localAvatar = state.players?.[playerId];
+  if (localAvatar && isWorldPointVisible(viewport, localAvatar.x, localAvatar.y, 52)) drawPlayer(ctx!, localAvatar, playerId);
   if (buildModeActive && state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0 && !player.inPlane && !player.parachuting) drawBuildPreview(ctx!, state, player, width, height, camX, camY, zoom);
   for (const flash of muzzleFlashes) if (isWorldPointVisible(viewport, flash.x, flash.y, 48)) drawMuzzleFlash(ctx!, flash);
   ctx!.restore();
@@ -1785,10 +2109,8 @@ function renderAnimationFrame(): void {
   if (game && state) {
     sampleRuntimeTelemetry(game, !menuOpen);
     if (!menuOpen) {
-      // Draw the SDK's current predicted world directly. A second client-side
-      // snapshot buffer caused remote players and the plane riders to drift,
-      // reverse, and sway as prediction reconciled network snapshots.
-      draw(state, game.player);
+      const renderState = makeStableRenderState(state, game.player, performance.now());
+      draw(renderState, game.player);
     }
   }
   requestAnimationFrame(renderAnimationFrame);
@@ -1806,6 +2128,8 @@ async function startGame(): Promise<void> {
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
     latestGameState = merged;
+    captureRenderCorrections(merged);
+    refreshSceneSpatialIndexes(merged);
     updateGameAudio(merged, currentGame!.player);
     updateMuzzleFlashes(merged);
   });
