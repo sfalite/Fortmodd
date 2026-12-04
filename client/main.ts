@@ -22,6 +22,7 @@ const keys = controls(canvas, {
     { key: 'e', label: 'Loot' },
     { key: 'q', label: 'Build' },
     { key: 'r', label: 'Reload' },
+    { key: 'g', label: 'Drop weapon' },
     { key: '1', label: 'Slot 1' },
     { key: '2', label: 'Slot 2' },
     { key: '3', label: 'Slot 3' },
@@ -36,7 +37,10 @@ let pendingSlotFrames = 0;
 let pendingJumpFrames = 0;
 let pendingBuildFrames = 0;
 let pendingReloadFrames = 0;
+let pendingDropFrames = 0;
 let pendingPickupFrames = 0;
+let pendingDropReleaseFrames = 0;
+let pendingPickupReleaseFrames = 0;
 const INPUT_LATCH_FRAMES = 15; // about 250 ms at 60 Hz; spans several 20 Hz simulation ticks
 
 function queueSlotSelection(slot: number): void {
@@ -45,9 +49,20 @@ function queueSlotSelection(slot: number): void {
 }
 
 window.addEventListener('keydown', (event: KeyboardEvent) => {
-  if (event.key.toLowerCase() === 'e') { pickupKeyHeld = true; if (!event.repeat) pendingPickupFrames = INPUT_LATCH_FRAMES; }
+  if (event.key.toLowerCase() === 'e') {
+    pickupKeyHeld = true;
+    if (!event.repeat) {
+      if (pendingPickupFrames > 0) pendingPickupReleaseFrames = 1;
+      pendingPickupFrames = INPUT_LATCH_FRAMES;
+    }
+  }
   if (!event.repeat && event.key.toLowerCase() === 'q') pendingBuildFrames = INPUT_LATCH_FRAMES;
   if (!event.repeat && event.key.toLowerCase() === 'r') pendingReloadFrames = INPUT_LATCH_FRAMES;
+  if (!event.repeat && event.key.toLowerCase() === 'g') {
+    if (pendingDropFrames > 0) pendingDropReleaseFrames = 1;
+    pendingDropFrames = INPUT_LATCH_FRAMES;
+    event.preventDefault();
+  }
   if (!event.repeat && (event.key === '1' || event.key === '2' || event.key === '3')) {
     queueSlotSelection(Number(event.key));
     event.preventDefault();
@@ -62,7 +77,7 @@ window.addEventListener('keyup', (event: KeyboardEvent) => {
   if (event.key.toLowerCase() === 'e') pickupKeyHeld = false;
   if (event.code === 'Space') jumpHeld = false;
 });
-window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; pendingSlotSelection = 0; pendingSlotFrames = 0; pendingJumpFrames = 0; pendingBuildFrames = 0; pendingReloadFrames = 0; pendingPickupFrames = 0; });
+window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; pendingSlotSelection = 0; pendingSlotFrames = 0; pendingJumpFrames = 0; pendingBuildFrames = 0; pendingReloadFrames = 0; pendingDropFrames = 0; pendingPickupFrames = 0; pendingDropReleaseFrames = 0; pendingPickupReleaseFrames = 0; });
 
 // Inventory cards are clickable. Capture the pointer before the canvas aim/fire handler
 // so clicking a card cannot also fire or move the player.
@@ -120,14 +135,21 @@ function getInput() {
   if (pendingReloadFrames > 0) pendingReloadFrames -= 1;
   const pickupPulse = pendingPickupFrames > 0;
   if (pendingPickupFrames > 0) pendingPickupFrames -= 1;
+  const dropPulse = pendingDropFrames > 0;
+  if (pendingDropFrames > 0) pendingDropFrames -= 1;
+  const forcePickupRelease = pendingPickupReleaseFrames > 0;
+  if (pendingPickupReleaseFrames > 0) pendingPickupReleaseFrames -= 1;
+  const forceDropRelease = pendingDropReleaseFrames > 0;
+  if (pendingDropReleaseFrames > 0) pendingDropReleaseFrames -= 1;
   return {
     move: [Math.max(-127, Math.min(127, Math.round(movement[0] * 127))), Math.max(-127, Math.min(127, Math.round(movement[1] * 127)))] as [number, number],
     aim: aimToU16(),
     buttons: {
       fire: keys.mouse.down,
       build: keys.pressed('q') || buildPulse,
-      pickup: pickupKeyHeld || keys.pressed('e') || pickupPulse,
+      pickup: !forcePickupRelease && (pickupKeyHeld || keys.pressed('e') || pickupPulse),
       reload: keys.pressed('r') || reloadPulse,
+      drop: !forceDropRelease && (keys.pressed('g') || dropPulse),
       slot1: latchedSlot ? latchedSlot === 1 : keys.pressed('1'),
       slot2: latchedSlot ? latchedSlot === 2 : keys.pressed('2'),
       slot3: latchedSlot ? latchedSlot === 3 : keys.pressed('3'),
@@ -145,7 +167,7 @@ type Player = {
 };
 type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
-type Loot = { id: string; x: number; y: number; type: string; amount: number };
+type Loot = { id: string; x: number; y: number; type: string; amount: number; ammo?: number; reserve?: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type GameState = {
@@ -160,7 +182,8 @@ const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448
 const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
 
 type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun';
-type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number };
+type AudioVoice = { audio: HTMLAudioElement; gain: GainNode | null; pan: StereoPannerNode | null; connected: boolean };
+type AudioVoicePool = { voices: AudioVoice[]; cursor: number; baseVolume: number };
 const weaponSoundFamily: Record<string, ShotSoundFamily> = {
   pistol: 'pistol',
   heavy_pistol: 'pistol',
@@ -171,65 +194,157 @@ const weaponSoundFamily: Record<string, ShotSoundFamily> = {
   shotgun: 'shotgun',
 };
 
-function makeAudioPool(src: string, voiceCount: number, volume: number): AudioVoicePool {
+let spatialAudioContext: AudioContext | null = null;
+function getSpatialAudioContext(): AudioContext | null {
+  if (spatialAudioContext) return spatialAudioContext;
+  try {
+    const AudioContextCtor = window.AudioContext;
+    if (AudioContextCtor) spatialAudioContext = new AudioContextCtor();
+  } catch {
+    spatialAudioContext = null;
+  }
+  return spatialAudioContext;
+}
+
+function makeAudioPool(src: string, voiceCount: number, baseVolume: number): AudioVoicePool {
   const voices = Array.from({ length: voiceCount }, () => {
     const audio = new Audio(src);
     audio.preload = 'auto';
-    audio.volume = volume;
-    return audio;
+    audio.volume = baseVolume;
+    return { audio, gain: null, pan: null, connected: false };
   });
-  return { voices, cursor: 0 };
+  return { voices, cursor: 0, baseVolume };
 }
 
-// Keep each asset URL static so the browser build can package the supplied files correctly.
 const weaponAudioUrls: Record<ShotSoundFamily, string> = {
   pistol: new URL('../assets/fire_pistol.mp3', import.meta.url).href,
   rifle: new URL('../assets/fire_rifle.mp3', import.meta.url).href,
   shotgun: new URL('../assets/fire_shotgun.mp3', import.meta.url).href,
 };
-
-// A small voice pool lets fast automatic fire retrigger without restarting every other shot.
 const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
-  pistol: makeAudioPool(weaponAudioUrls.pistol, 3, 0.32),
-  rifle: makeAudioPool(weaponAudioUrls.rifle, 5, 0.15),
-  shotgun: makeAudioPool(weaponAudioUrls.shotgun, 2, 0.3),
+  pistol: makeAudioPool(weaponAudioUrls.pistol, 6, 0.32),
+  rifle: makeAudioPool(weaponAudioUrls.rifle, 8, 0.15),
+  shotgun: makeAudioPool(weaponAudioUrls.shotgun, 4, 0.3),
 };
+const reloadSoundPool = makeAudioPool(new URL('../assets/reload.mp3', import.meta.url).href, 4, 0.28);
+const deathSoundPool = makeAudioPool(new URL('../assets/man_scream1.mp3', import.meta.url).href, 5, 0.48);
 
-type LocalWeaponObservation = { slot: number; type: string; ammo: number };
-let lastLocalWeaponObservation: LocalWeaponObservation | null = null;
+function connectAudioVoice(voice: AudioVoice): void {
+  if (voice.connected) return;
+  const audioContext = getSpatialAudioContext();
+  if (!audioContext) return;
+  try {
+    const source = audioContext.createMediaElementSource(voice.audio);
+    const gain = audioContext.createGain();
+    const pan = audioContext.createStereoPanner();
+    source.connect(gain);
+    gain.connect(pan);
+    pan.connect(audioContext.destination);
+    voice.gain = gain;
+    voice.pan = pan;
+    voice.connected = true;
+    voice.audio.volume = 1;
+  } catch {
+    // Fall back to regular audio playback if Web Audio spatialisation is unavailable.
+  }
+}
 
-function playWeaponShotSound(type: string): void {
-  const family = weaponSoundFamily[type];
-  if (!family) return;
-  const pool = weaponSoundPools[family];
+function playSpatialSound(pool: AudioVoicePool, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
+  const dx = sourceX - listenerX;
+  const dy = sourceY - listenerY;
+  const distance = Math.hypot(dx, dy);
+  const maxDistance = 1700;
+  if (!isLocalSource && distance > maxDistance) return;
+  const attenuation = isLocalSource ? 1 : Math.pow(Math.max(0.035, 1 - distance / maxDistance), 1.25);
+  const volume = Math.max(0, Math.min(1, pool.baseVolume * attenuation));
+  const panValue = Math.max(-1, Math.min(1, dx / 520));
   const voice = pool.voices[pool.cursor];
   pool.cursor = (pool.cursor + 1) % pool.voices.length;
+  connectAudioVoice(voice);
+  const audioContext = getSpatialAudioContext();
+  if (audioContext && audioContext.state === 'suspended') void audioContext.resume().catch(() => undefined);
+  if (voice.gain) voice.gain.gain.value = volume;
+  if (voice.pan) voice.pan.pan.value = panValue;
+  if (!voice.connected) voice.audio.volume = volume;
   try {
-    voice.currentTime = 0;
-    void voice.play().catch(() => undefined);
+    voice.audio.currentTime = 0;
+    void voice.audio.play().catch(() => undefined);
   } catch {
-    // Audio should never interrupt gameplay if a browser blocks playback.
+    // Audio playback should never interrupt the game if a browser blocks it.
   }
 }
 
-function updateLocalWeaponAudio(state: GameState, localId: string): void {
-  const player = state.players?.[localId];
-  if (!player || state.phase !== 'playing' || player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting) {
-    lastLocalWeaponObservation = null;
-    return;
+type PlayerAudioObservation = {
+  slot: number;
+  type: string | null;
+  ammo: number | null;
+  reloading: boolean;
+  eliminated: boolean;
+  x: number;
+  y: number;
+};
+const lastPlayerAudioObservations = new Map<string, PlayerAudioObservation>();
+
+function updateGameAudio(state: GameState, localId: string): void {
+  const players = state.players ?? {};
+  const localPlayer = players[localId];
+  const livePlayers = Object.values(players).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0);
+  const listener = localPlayer?.eliminated
+    ? ((state.winnerId && players[state.winnerId]) || livePlayers[0] || localPlayer)
+    : localPlayer;
+  const listenerX = listener?.x ?? WORLD_W / 2;
+  const listenerY = listener?.y ?? WORLD_H / 2;
+  const currentlyPresent = new Set(Object.keys(players));
+
+  for (const id of Object.keys(players)) {
+    const player = players[id];
+    const slot = Math.max(0, Math.min(2, player.activeSlot ?? 0));
+    const weapon = player.weapons?.[slot] ?? null;
+    const current: PlayerAudioObservation = {
+      slot,
+      type: weapon?.type ?? null,
+      ammo: weapon?.ammo ?? null,
+      reloading: !!player.reloading,
+      eliminated: !!player.eliminated,
+      x: player.x,
+      y: player.y,
+    };
+    const previous = lastPlayerAudioObservations.get(id);
+
+    // Death audio is allowed during the victory transition too, so an elimination is never missed.
+    if (previous && !previous.eliminated && current.eliminated) {
+      playSpatialSound(deathSoundPool, current.x, current.y, listenerX, listenerY, id === localId);
+    }
+
+    if (state.phase === 'playing' && previous && !current.eliminated && !player.inPlane && !player.parachuting) {
+      if (!previous.reloading && current.reloading) {
+        playSpatialSound(reloadSoundPool, current.x, current.y, listenerX, listenerY, id === localId);
+      }
+      if (
+        previous.slot === current.slot && previous.type && previous.type === current.type &&
+        previous.ammo !== null && current.ammo !== null && current.ammo < previous.ammo
+      ) {
+        const family = weaponSoundFamily[current.type];
+        if (family) playSpatialSound(weaponSoundPools[family], current.x, current.y, listenerX, listenerY, id === localId);
+      }
+    }
+    lastPlayerAudioObservations.set(id, current);
   }
-  const slot = Math.max(0, Math.min(2, player.activeSlot ?? 0));
-  const weapon = player.weapons?.[slot];
-  if (!weapon) {
-    lastLocalWeaponObservation = null;
-    return;
+
+  for (const id of Array.from(lastPlayerAudioObservations.keys())) {
+    if (!currentlyPresent.has(id)) lastPlayerAudioObservations.delete(id);
   }
-  const previous = lastLocalWeaponObservation;
-  if (previous && previous.slot === slot && previous.type === weapon.type && weapon.ammo < previous.ammo) {
-    playWeaponShotSound(weapon.type);
-  }
-  lastLocalWeaponObservation = { slot, type: weapon.type, ammo: weapon.ammo };
 }
+
+// Unlock audio only as a direct consequence of a real user gesture.
+window.addEventListener('pointerdown', () => {
+  const audioContext = getSpatialAudioContext();
+  if (audioContext?.state === 'suspended') void audioContext.resume().catch(() => undefined);
+}, true);
+window.addEventListener('keydown', () => {
+  const audioContext = getSpatialAudioContext();
+  if (audioContext?.state === 'suspended') void audioContext.resume().catch(() => undefined);
+}, true);
 
 function colorForPlayer(player: Player): string {
   // colorIndex is assigned by the authoritative simulation once per round and survives respawns.
@@ -712,11 +827,17 @@ function draw(state: GameState, playerId: string): void {
       let nearestDistance = 112 * 112;
       for (const chest of state.chests ?? []) {
         const d = (player.x - chest.x) ** 2 + (player.y - chest.y) ** 2;
-        if (d < nearestDistance) { nearestDistance = d; nearby = 'HOLD E  OPEN CHEST'; }
+        if (d < nearestDistance) { nearestDistance = d; nearby = 'PRESS E  OPEN CHEST'; }
       }
       for (const item of state.loot ?? []) {
         const d = (player.x - item.x) ** 2 + (player.y - item.y) ** 2;
-        if (d < nearestDistance) { nearestDistance = d; nearby = `HOLD E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`; }
+        if (d < nearestDistance) {
+          nearestDistance = d;
+          const weaponItem = ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol'].includes(item.type);
+          nearby = weaponItem && (player.weapons ?? []).every((weapon) => weapon !== null)
+            ? 'INVENTORY FULL  •  DROP A SLOT WITH G'
+            : `PRESS E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`;
+        }
       }
       if (nearby) {
         ctx!.fillStyle = 'rgba(12,25,18,.82)'; roundRect(ctx!, width / 2 - 105, height / 2 + 46, 210, 27, 6); ctx!.fill();
@@ -733,7 +854,7 @@ function draw(state: GameState, playerId: string): void {
     if (player && !player.eliminated) {
       ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 230, height - 22, 460, 16, 5); ctx!.fill();
       ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
-      ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS  •  SPACE DROP', width / 2, height - 14);
+      ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E INTERACT  •  G DROP WEAPON  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS  •  SPACE JUMP', width / 2, height - 14);
     }
     if (player?.eliminated) {
       const targetName = spectateTarget?.name || 'the arena';
@@ -894,7 +1015,7 @@ async function startGame(): Promise<void> {
   setMenuVisibility(false);
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
-    updateLocalWeaponAudio(merged, currentGame!.player);
+    updateGameAudio(merged, currentGame!.player);
     draw(merged, currentGame!.player);
   });
 }
