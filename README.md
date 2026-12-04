@@ -176,3 +176,10 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Wooden walls show a health bar and numeric HP below the tile.
 - Added the supplied `fire_minigun.mp3` sample as the minigun firing sound with throttling suitable for sustained fire.
 - The build cursor is sent to the authoritative simulation as normalized 16-bit world coordinates.
+
+
+## v19 — Shorter building reach
+
+- Reduced maximum wooden-wall build distance from 420 to 120 world units (about 71% shorter).
+- Both the client preview and authoritative simulation use the same range, so the preview turns red outside the shorter reach and the server rejects out-of-range placements too.
+- No other build settings, sounds, biomes, or match rules were changed.
