@@ -1,5 +1,7 @@
 # Fortmodd
 
+**Build v0.16 — animated ocean, ten-second winner scoreboard, cumulative wins, and contextual cursor.**
+
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
 ## Features in this build
@@ -13,7 +15,7 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 - Health and shield, large shields, health packs, ammo boxes, wood, coins, temporary speed boosts, storm protection, a loot magnet, new weapon drops, grenade/blast effects, pickup audio, a shrinking storm, and wooden-wall building.
 - Chest rewards are resolved immediately on the same interaction tick. Hold **E** and the closest chest or ground item is activated as soon as it is within 112 units (the loot magnet temporarily extends the range); the more generous reach avoids precise positioning and there is no pickup cooldown. The local input remains predicted with `predict: 'world'`.
 - A distinct color per player for each round. Colors remain stable during that round and are reassigned when the next round begins.
-- A visible ten-second countdown, airplane drop route, steerable parachute, and ten-second intermission. Eliminated players become spectators and stay out until the next round; when one survivor remains, a winner screen appears. After six minutes, overtime storm damage pressures the remaining players to finish the round.
+- A visible ten-second countdown, airplane drop route, steerable parachute, and ten-second winner-screen countdown before the next round. Eliminated players become spectators and stay out until the next round; when one survivor remains, a winner screen appears. After six minutes, overtime storm damage pressures the remaining players to finish the round.
 - Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.
 
 This is still a playable foundation rather than a full Fortnite feature set: it has an arcade plane-and-parachute drop, but no full building editor or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
@@ -153,3 +155,12 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Adds enterable small, medium, large, and giant structures with different styles, corridors, side rooms, interior chests, and matching movement collision.
 - Adds carbine, marksman rifle, minigun, grenade launcher, grenade, and energy blaster to the existing virtual arsenal, plus health packs, large shields, ammo boxes, speed boosts, storm protection, loot magnet, and coins. New weapons reuse the matching local fire-sound family; grenade/launcher blasts use the explosion effect, and loot pickup uses the pickup effect.
 - Kept the project free of Rapier 2D and did not modify the GitHub repository automatically.
+
+
+## Update v0.16 — animated ocean and winner statistics
+
+- Ocean wave highlights now drift and swell continuously while the renderer updates, with the island fill covering waves that pass beneath the land.
+- The normal mouse pointer appears in menus, waiting/countdown screens, and after elimination. The custom crosshair is shown only while the local player is alive in an active round.
+- The winner HUD now remains visible for ten seconds and shows a leaderboard with round kills, damage dealt, and cumulative wins. Wins persist across rounds in the room; kills and damage dealt reset at the start of a new round.
+- After the ten-second winner countdown, the next round starts directly, avoiding an additional duplicated ten-second waiting screen.
+- No Rapier 2D dependency was added and the existing audio assets and relative paths remain unchanged.

@@ -6,10 +6,9 @@ const PLAYER_R = 13;
 const LAND_MARGIN = 260; // the outer coastline is ocean; players stay safely on land.
 const BUILD_SIZE = 48;
 const TWO_PI = Math.PI * 2;
-const VICTORY_FRAMES = 120; // 6 seconds to show the winner before intermission
+const VICTORY_FRAMES = 200; // 10-second winner HUD and countdown before the next round
 const STORM_START_FRAME = 600; // 30 seconds into each round
 const ROUND_DURATION_FRAMES = 7200; // after 6 minutes, overtime storm damage forces a final survivor
-const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
 const MATCH_COUNTDOWN_FRAMES = 200; // 10-second countdown before the first match
 const PLAYER_COLOR_COUNT = 32;
 const BOT_DEFINITIONS = [
@@ -55,13 +54,14 @@ type Player = {
   inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX: number; flightOffsetY: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
   prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
-  health: number; shield: number; deadFrames: number; kills: number; deaths: number; colorIndex: number;
+  health: number; shield: number; deadFrames: number; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   cooldown: number; reloadFrames: number; reloading: boolean;
 };
 
 type FortmoddState = {
   players: Record<string, Player>;
+  winsById: Record<string, number>;
   obstacles: Obstacle[];
   biomes: BiomeRegion[];
   roads: RoadSegment[];
@@ -499,6 +499,8 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     deadFrames: 0,
     kills: 0,
     deaths: 0,
+    damageDealt: 0,
+    wins: state.winsById[id] ?? 0,
     colorIndex: chooseColorIndex(state, id),
     wood: 50,
     weapons: [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null],
@@ -702,7 +704,7 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.prevBuild = false; player.prevPickup = false; player.prevReload = false; player.prevDrop = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
     player.health = 100; player.shield = 0; player.deadFrames = 0; player.eliminated = false;
-    player.kills = 0; player.deaths = 0; player.wood = 50; player.coins = 0;
+    player.kills = 0; player.deaths = 0; player.damageDealt = 0; player.wood = 50; player.coins = 0;
     player.weapons = [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null];
     player.activeSlot = 0; player.cooldown = 0; player.reloadFrames = 0; player.reloading = false;
     player.inPlane = true; player.parachuting = false; player.parachuteFrames = 0;
@@ -966,6 +968,11 @@ function finishReload(player: Player): void {
 
 function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string): void {
   if (target.eliminated || target.deadFrames > 0) return;
+  const effectiveDamage = Math.min(Math.max(0, target.shield) + Math.max(0, target.health), Math.max(0, amount));
+  if (attackerId && attackerId !== target.id && effectiveDamage > 0) {
+    const attacker = state.players[attackerId];
+    if (attacker && !attacker.eliminated) attacker.damageDealt += effectiveDamage;
+  }
   const shieldDamage = Math.min(target.shield, amount);
   target.shield -= shieldDamage;
   target.health -= amount - shieldDamage;
@@ -999,6 +1006,13 @@ function finishRound(state: FortmoddState, ctx: any): void {
   state.phase = 'victory';
   state.phaseFrame = ctx.frame;
   state.winnerId = survivors.length === 1 ? survivors[0].id : null;
+  if (state.winnerId) {
+    const winner = state.players[state.winnerId];
+    if (winner) {
+      winner.wins += 1;
+      state.winsById[winner.id] = winner.wins;
+    }
+  }
   state.bullets = [];
   state.explosions = [];
   for (const player of Object.values(state.players)) {
@@ -1117,6 +1131,7 @@ export default defineSim({
     const map = createMap(ctx);
     return {
       players: {},
+      winsById: {},
       obstacles: map.obstacles,
       biomes: map.biomes,
       roads: map.roads,
@@ -1211,22 +1226,24 @@ export default defineSim({
     if (state.phase === 'victory') {
       state.roundFrame = Math.max(0, ctx.frame - state.phaseFrame);
       if (ctx.frame - state.phaseFrame >= VICTORY_FRAMES) {
-        state.phase = 'intermission';
-        state.phaseFrame = ctx.frame;
-        state.roundFrame = 0;
-      }
-      return;
-    }
-
-    if (state.phase === 'intermission') {
-      state.roundFrame = 0;
-      if (ctx.frame - state.phaseFrame >= INTERMISSION_FRAMES) {
         if (playerCount >= 3) startRound(state, ctx);
         else {
           state.phase = 'waiting';
           state.phaseFrame = ctx.frame;
           state.roundFrame = 0;
         }
+      }
+      return;
+    }
+
+    if (state.phase === 'intermission') {
+      // Kept as a compatible state label; normal rounds use the 10-second victory HUD.
+      state.roundFrame = 0;
+      if (playerCount >= 3) startRound(state, ctx);
+      else {
+        state.phase = 'waiting';
+        state.phaseFrame = ctx.frame;
+        state.roundFrame = 0;
       }
       return;
     }
