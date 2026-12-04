@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@dimforge/rapier2d-deterministic-compat": "0.20.0"
+    "@dimforge/rapier2d-deterministic-compat": "0.20.0",
+    "pixi.js": "8.23.0"
   }
 }
