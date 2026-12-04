@@ -1,6 +1,6 @@
-# Fortmodd v28 — Physics & Multiplayer Overhaul
+# Fortmodd v29 — PixiJS Full Renderer
 
-**Build v0.28 — deterministic Rapier 2D through the modd.io SDK, expanding full-world collisions with sector-activated dynamic props, physical destruction fragments, smoother remote rendering, interactive city devices and weather effects.**
+**Build v0.29 — full-scene PixiJS 8 renderer layered over the existing deterministic Rapier 2D game, preserving the modd.io SDK multiplayer simulation.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
@@ -24,6 +24,15 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 
 This is still a playable foundation rather than a full Fortnite feature set: it has an arcade plane-and-parachute drop, but no full building editor or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
 
+
+## PixiJS 8 full-scene renderer (v29)
+
+- The entire game canvas now renders through the PixiJS scene graph: world/ocean/biomes/roads, POIs, obstacles/buildings, health bars, city devices, physics props, vehicles, NPCs, player avatars, loot/chests, walls, bullets/effects, weather, minimap, telemetry, F3 debug/collider guides, inventory and phase/winner overlays.
+- Existing Canvas-style drawing functions are routed through `client/pixi-renderer.ts`, a compatibility layer translating their paths, fills, strokes, transforms, text and minimap texture into pooled Pixi `Graphics`, `Text` and `Sprite` display objects. PixiJS is the actual canvas renderer (WebGL preferred, Canvas renderer fallback), not just a separate effects layer.
+- `client/main.ts` no longer acquires a native 2D context from the game canvas. PixiJS manages the canvas backing buffer and high-DPI resolution; game coordinates remain in CSS pixels to preserve mouse input and camera math. The HTML server menu and brand overlay remain DOM-based intentionally.
+- PixiJS 8.23.0 is pinned in `npm/package.json`; its runtime dependencies are pinned in the accompanying lockfile. No vendored `dist` folder or manually copied graphics runtime was added.
+- Known rendering tradeoffs in the Canvas compatibility adapter: radial gradients are approximated with concentric circles, line-dash offsets are not implemented, compositing modes other than ordinary drawing and additive `lighter` are best-effort, shadow blur is approximated, and minimap base artwork is rasterized to an off-screen canvas then displayed as a Pixi texture. These do not route the primary scene through the old 2D context.
+- **Validation limits:** the actual modd.io bundler/browser and live multiplayer renderer have not been run in this environment. Test `npx moddio test`, open a live room and inspect map clipping, minimap, HUD, player/vehicle/NPC layering, mobile sizing and FPS before publishing.
 
 ## Rapier 2D integration (v27)
 
