@@ -1,0 +1,9 @@
+{
+  "name": "fortmodd-sim-dependencies",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@dimforge/rapier2d-deterministic-compat": "0.20.0"
+  }
+}
