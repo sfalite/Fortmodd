@@ -227,7 +227,10 @@ type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number;
 type Rect = { x: number; y: number; w: number; h: number };
 type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: 'small' | 'medium' | 'large' | 'giant'; buildingStyle?: 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker'; hp?: number; maxHp?: number; partHp?: number[]; partMaxHp?: number[]; destroyedParts?: number[] };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
-type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
+type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number; physicsBody?: number | null };
+type PhysicsProp = { id: string; kind: 'crate' | 'barrel'; x: number; y: number; angle: number; size: number; hp: number; maxHp: number };
+type CityDevice = { id: string; kind: 'gate' | 'signal' | 'lift'; x: number; y: number; w: number; h: number; active: boolean; phase: number; nextFlipFrame: number; nextActionFrame: number; pairId?: string };
+type PhysicsDiagnostics = { bodyCount: number; dynamicBodies: number; staticBodies: number; activeActors: number; vehicles: number; npcs: number; physicsProps: number; physicalDebris: number; updatedFrame: number };
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary'; ammo?: number; reserve?: number };
 type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' };
@@ -238,7 +241,7 @@ type NPC = { id: string; name: string; kind: 'guard' | 'scout' | 'merchant'; x: 
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type GameState = {
-  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[]; fallenTrees?: FallenTree[]; pois?: PointOfInterest[]; vehicles?: Vehicle[]; npcs?: NPC[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
+  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[]; physicsProps?: PhysicsProp[]; cityDevices?: CityDevice[]; physicsDiagnostics?: PhysicsDiagnostics; fallenTrees?: FallenTree[]; pois?: PointOfInterest[]; vehicles?: Vehicle[]; npcs?: NPC[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
   storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
@@ -263,6 +266,7 @@ const CORRECTION_BLEND_MS = 105;
 const PLAYER_MAX_STEP_PER_FRAME = 12.5;
 const PLANE_MAX_STEP_PER_FRAME = 45;
 const playerVisualCorrections = new Map<string, VisualCorrection>();
+const entityVisualCorrections = new Map<string, VisualCorrection>();
 let planeVisualCorrection: PlaneVisualCorrection | null = null;
 let correctionPhaseKey = '';
 let visualCorrectionCount = 0;
@@ -275,12 +279,47 @@ function correctionOffset(filter: { offsetX: number; offsetY: number; offsetAt: 
   return { x: filter.offsetX * weight, y: filter.offsetY * weight };
 }
 
+function captureEntityCorrections(prefix: string, items: Array<{ id: string; x: number; y: number; kind?: string; angle?: number }>, maxStep: number, frame: number, now: number): void {
+  const present = new Set<string>();
+  for (const entity of items) {
+    const key = `${prefix}:${entity.id}`;
+    present.add(key);
+    const modeKey = `${entity.kind ?? ''}`;
+    let filter = entityVisualCorrections.get(key);
+    if (!filter) {
+      entityVisualCorrections.set(key, { lastX: entity.x, lastY: entity.y, lastAt: now, lastFrame: frame, offsetX: 0, offsetY: 0, offsetAt: now, modeKey });
+      continue;
+    }
+    const frameDelta = Math.max(1, Math.min(12, frame - filter.lastFrame));
+    if (filter.modeKey !== modeKey) {
+      filter.offsetX = 0; filter.offsetY = 0; filter.offsetAt = now;
+    } else {
+      const distance = Math.hypot(entity.x - filter.lastX, entity.y - filter.lastY);
+      const threshold = maxStep * frameDelta + 5;
+      if (distance > threshold && distance < 1800) {
+        visualCorrectionCount += 1;
+        lastVisualCorrectionDistance = distance;
+        lastVisualCorrectionAt = now;
+        const oldOffset = correctionOffset(filter, now);
+        filter.offsetX = filter.lastX + oldOffset.x - entity.x;
+        filter.offsetY = filter.lastY + oldOffset.y - entity.y;
+        filter.offsetAt = now;
+      }
+    }
+    filter.lastX = entity.x; filter.lastY = entity.y; filter.lastAt = now; filter.lastFrame = frame; filter.modeKey = modeKey;
+  }
+  for (const key of Array.from(entityVisualCorrections.keys())) {
+    if (key.startsWith(`${prefix}:`) && !present.has(key)) entityVisualCorrections.delete(key);
+  }
+}
+
 function captureRenderCorrections(state: GameState): void {
   const now = performance.now();
   const frame = state.frame ?? 0;
   const phaseKey = `${state.phase}:${state.round}`;
   if (phaseKey !== correctionPhaseKey) {
     playerVisualCorrections.clear();
+    entityVisualCorrections.clear();
     planeVisualCorrection = null;
     correctionPhaseKey = phaseKey;
   }
@@ -328,6 +367,11 @@ function captureRenderCorrections(state: GameState): void {
     if (!present.has(id)) playerVisualCorrections.delete(id);
   }
 
+  captureEntityCorrections('vehicle', (state.vehicles ?? []).map((item) => ({ ...item, kind: item.kind })), 40, frame, now);
+  captureEntityCorrections('npc', (state.npcs ?? []).map((item) => ({ ...item, kind: item.kind })), 19, frame, now);
+  captureEntityCorrections('prop', (state.physicsProps ?? []).map((item) => ({ ...item, kind: item.kind })), 58, frame, now);
+  captureEntityCorrections('debris', (state.debris ?? []).filter((item) => item.physicsBody !== undefined).map((item) => ({ ...item, kind: 'physical' })), 90, frame, now);
+
   const plane = state.plane;
   if (!plane) { planeVisualCorrection = null; return; }
   if (!planeVisualCorrection || planeVisualCorrection.active !== !!plane.active || phaseKey !== correctionPhaseKey) {
@@ -365,6 +409,21 @@ function visualOffsetForPlayer(state: GameState, player: Player, now: number): {
   return { x: 0, y: 0 };
 }
 
+function smoothEntityCollection<T extends { id: string; x: number; y: number }>(prefix: string, items: T[] | undefined, now: number): T[] | undefined {
+  if (!items?.length) return items;
+  let output: T[] | null = null;
+  for (let i = 0; i < items.length; i += 1) {
+    const entity = items[i];
+    const filter = entityVisualCorrections.get(`${prefix}:${entity.id}`);
+    if (!filter) continue;
+    const offset = correctionOffset(filter, now);
+    if (Math.abs(offset.x) <= 0.01 && Math.abs(offset.y) <= 0.01) continue;
+    if (!output) output = items.slice();
+    output[i] = { ...entity, x: entity.x + offset.x, y: entity.y + offset.y };
+  }
+  return output ?? items;
+}
+
 function makeStableRenderState(state: GameState, localId: string, now: number): GameState {
   const planeOffset = state.plane?.active && planeVisualCorrection?.active
     ? correctionOffset(planeVisualCorrection, now)
@@ -386,8 +445,16 @@ function makeStableRenderState(state: GameState, localId: string, now: number): 
       renderPlayers[id] = { ...player, x: player.x + offset.x, y: player.y + offset.y };
     }
   }
-  if (!renderPlayers && renderPlane === state.plane) return state;
-  return { ...state, plane: renderPlane, players: renderPlayers ?? state.players };
+  const vehicles = smoothEntityCollection('vehicle', state.vehicles, now);
+  const npcs = smoothEntityCollection('npc', state.npcs, now);
+  const physicsProps = smoothEntityCollection('prop', state.physicsProps, now);
+  const debris = smoothEntityCollection('debris', state.debris?.filter((item) => item.physicsBody !== undefined), now);
+  const smoothDebris = debris && state.debris ? (() => {
+    const physicalById = new Map(debris.map((item) => [item.id, item]));
+    return state.debris!.map((item) => physicalById.get(item.id) ?? item);
+  })() : state.debris;
+  if (!renderPlayers && renderPlane === state.plane && vehicles === state.vehicles && npcs === state.npcs && physicsProps === state.physicsProps && smoothDebris === state.debris) return state;
+  return { ...state, plane: renderPlane, players: renderPlayers ?? state.players, vehicles, npcs, physicsProps, debris: smoothDebris };
 }
 
 const RENDER_BUCKET_SIZE = 384;
@@ -950,6 +1017,9 @@ function drawDebugOverlay(c: CanvasRenderingContext2D, state: GameState, width: 
     `VISIBLE O ${lastRenderCounts.obstacles}/${state.obstacles?.length ?? 0}  L ${lastRenderCounts.loot}/${state.loot?.length ?? 0}  W ${lastRenderCounts.walls}/${state.walls?.length ?? 0}`,
     `PLAYERS ${lastRenderCounts.players}/${Object.keys(state.players ?? {}).length}  VEH ${lastRenderCounts.vehicles}/${state.vehicles?.length ?? 0}  NPC ${lastRenderCounts.npcs}/${state.npcs?.length ?? 0}`,
     `ENTITIES ${totalEntities}  BULLETS ${state.bullets?.length ?? 0}  PARTICLES ${state.debris?.length ?? 0}  PREDICT WORLD`,
+    `RAPIER BODIES ${state.physicsDiagnostics?.bodyCount ?? '--'}  DYNAMIC ${state.physicsDiagnostics?.dynamicBodies ?? '--'}  STATIC ${state.physicsDiagnostics?.staticBodies ?? '--'}`,
+    `PHYSICS ACTORS ${state.physicsDiagnostics?.activeActors ?? '--'}  PROPS ${state.physicsDiagnostics?.physicsProps ?? state.physicsProps?.length ?? 0}  FRAGMENTS ${state.physicsDiagnostics?.physicalDebris ?? '--'}`,
+    `CITY DEVICES ${state.cityDevices?.length ?? 0}  DEVICES: GATE / SIGNAL / LIFT  F3 COLLISION VIEW`,
     `POSITION CORRECTIONS ${visualCorrectionCount}  LAST ${lastVisualCorrectionDistance.toFixed(1)}u / ${lastVisualCorrectionAt ? Math.round(performance.now() - lastVisualCorrectionAt) + 'ms ago' : 'none'}`,
   ];
   const boxW = Math.min(350, width - 24); const boxH = 18 + lines.length * 16;
@@ -1496,6 +1566,130 @@ function drawBuildPreview(c: CanvasRenderingContext2D, state: GameState, player:
   const labelW = Math.max(112, c.measureText(label).width + 14);
   c.fillStyle = 'rgba(9,20,13,.86)'; roundRect(c, tile.x + tile.w / 2 - labelW / 2, labelY - 18, labelW, 16, 4); c.fill();
   c.fillStyle = color; c.fillText(label, tile.x + tile.w / 2, labelY - 5);
+  c.restore();
+}
+
+function drawPhysicsProp(c: CanvasRenderingContext2D, prop: PhysicsProp): void {
+  c.save();
+  c.translate(prop.x, prop.y); c.rotate(prop.angle);
+  if (prop.kind === 'barrel') {
+    c.fillStyle = 'rgba(0,0,0,.23)'; c.beginPath(); c.ellipse(3, 6, prop.size + 3, prop.size * 0.78, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#677b82'; c.beginPath(); c.arc(0, 0, prop.size, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#35484c'; c.lineWidth = 3; c.beginPath(); c.arc(0, 0, prop.size * .84, 0, Math.PI * 2); c.stroke();
+    c.strokeStyle = '#b1c0bf'; c.lineWidth = 2; c.beginPath(); c.moveTo(-prop.size * .65, -prop.size * .36); c.lineTo(prop.size * .65, -prop.size * .36); c.moveTo(-prop.size * .65, prop.size * .36); c.lineTo(prop.size * .65, prop.size * .36); c.stroke();
+  } else {
+    c.fillStyle = 'rgba(0,0,0,.24)'; c.fillRect(-prop.size + 3, -prop.size + 6, prop.size * 2, prop.size * 2);
+    c.fillStyle = '#a87543'; c.fillRect(-prop.size, -prop.size, prop.size * 2, prop.size * 2);
+    c.fillStyle = '#c6955b'; c.fillRect(-prop.size + 3, -prop.size + 3, prop.size * 2 - 6, prop.size * 2 - 6);
+    c.strokeStyle = '#704b2b'; c.lineWidth = 2; c.strokeRect(-prop.size, -prop.size, prop.size * 2, prop.size * 2);
+    c.beginPath(); c.moveTo(-prop.size + 2, -prop.size + 2); c.lineTo(prop.size - 2, prop.size - 2); c.moveTo(prop.size - 2, -prop.size + 2); c.lineTo(-prop.size + 2, prop.size - 2); c.stroke();
+  }
+  c.restore();
+  if (prop.hp < prop.maxHp) {
+    const width = prop.size * 2.1;
+    c.fillStyle = 'rgba(0,0,0,.60)'; c.fillRect(prop.x - width / 2, prop.y - prop.size - 9, width, 3);
+    c.fillStyle = '#a5e18c'; c.fillRect(prop.x - width / 2, prop.y - prop.size - 9, width * Math.max(0, prop.hp / prop.maxHp), 3);
+  }
+}
+
+function drawCityDevices(c: CanvasRenderingContext2D, devices: CityDevice[]): void {
+  for (const device of devices) {
+    c.save();
+    if (device.kind === 'gate') {
+      c.fillStyle = 'rgba(0,0,0,.25)'; c.fillRect(device.x - 12, device.y - device.h / 2 + 4, 24, device.h);
+      c.fillStyle = '#344d49'; c.fillRect(device.x - 10, device.y - device.h / 2, 5, device.h); c.fillRect(device.x + 5, device.y - device.h / 2, 5, device.h);
+      c.fillStyle = device.active ? '#9bcaa0' : '#e6b853';
+      if (device.active) {
+        c.fillRect(device.x - 9, device.y - device.h / 2, 4, 10); c.fillRect(device.x + 5, device.y + device.h / 2 - 10, 4, 10);
+      } else {
+        c.fillRect(device.x - 8, device.y - 3, 16, 6);
+        c.strokeStyle = '#593e27'; c.lineWidth = 2; c.beginPath(); c.moveTo(device.x - 7, device.y - 3); c.lineTo(device.x + 7, device.y + 3); c.stroke();
+      }
+      c.strokeStyle = '#182d25'; c.lineWidth = 1.5; c.strokeRect(device.x - 10, device.y - device.h / 2, 20, device.h);
+    } else if (device.kind === 'signal') {
+      c.fillStyle = 'rgba(0,0,0,.22)'; c.beginPath(); c.ellipse(device.x + 3, device.y + 5, 14, 8, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#263b3b'; roundRect(c, device.x - 8, device.y - 14, 16, 28, 4); c.fill();
+      c.fillStyle = device.phase === 0 ? '#ff665a' : '#56635d'; c.beginPath(); c.arc(device.x, device.y - 7, 4, 0, Math.PI * 2); c.fill();
+      c.fillStyle = device.phase === 1 ? '#8ded8a' : '#4d5b53'; c.beginPath(); c.arc(device.x, device.y + 6, 4, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#c2d6bd'; c.lineWidth = 1; c.strokeRect(device.x - 8, device.y - 14, 16, 28);
+    } else {
+      const pulse = 0.5 + Math.sin((latestGameState?.frame ?? 0) * 0.11 + device.x) * 0.12;
+      c.fillStyle = `rgba(67,204,239,${0.14 + pulse * 0.12})`; c.beginPath(); c.arc(device.x, device.y, 26, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#67d7f2'; c.lineWidth = 3; c.beginPath(); c.arc(device.x, device.y, 20, 0, Math.PI * 2); c.stroke();
+      c.strokeStyle = '#d5f6ff'; c.lineWidth = 2; c.beginPath(); c.arc(device.x, device.y, 12, 0, Math.PI * 2); c.stroke();
+      c.fillStyle = '#b7f0ff'; c.beginPath(); c.moveTo(device.x, device.y - 7); c.lineTo(device.x + 6, device.y + 2); c.lineTo(device.x + 2, device.y + 2); c.lineTo(device.x + 2, device.y + 8); c.lineTo(device.x - 2, device.y + 8); c.lineTo(device.x - 2, device.y + 2); c.lineTo(device.x - 6, device.y + 2); c.closePath(); c.fill();
+    }
+    c.restore();
+  }
+}
+
+function drawPhysicsShapes(c: CanvasRenderingContext2D, state: GameState): void {
+  if (!debugOverlayEnabled) return;
+  c.save(); c.setLineDash([5, 4]); c.lineWidth = 1.4;
+  c.strokeStyle = 'rgba(87,244,255,.95)';
+  for (const player of Object.values(state.players ?? {})) {
+    if (player.vehicleId || player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting) continue;
+    c.beginPath(); c.arc(player.x, player.y, 13, 0, Math.PI * 2); c.stroke();
+  }
+  for (const npc of state.npcs ?? []) {
+    c.beginPath(); c.arc(npc.x, npc.y, npc.kind === 'merchant' ? 10.5 : 9.5, 0, Math.PI * 2); c.stroke();
+  }
+  for (const vehicle of state.vehicles ?? []) {
+    const halfW = vehicle.kind === 'bus' ? 30 : vehicle.kind === 'truck' ? 27 : vehicle.kind === 'boat' ? 26 : 22;
+    const halfH = vehicle.kind === 'bus' ? 16 : vehicle.kind === 'truck' ? 14 : vehicle.kind === 'boat' ? 13 : 11;
+    c.save(); c.translate(vehicle.x, vehicle.y); c.rotate(vehicle.angle); c.strokeRect(-halfW, -halfH, halfW * 2, halfH * 2); c.restore();
+  }
+  for (const prop of state.physicsProps ?? []) {
+    c.save(); c.translate(prop.x, prop.y); c.rotate(prop.angle); if (prop.kind === 'crate') c.strokeRect(-prop.size, -prop.size, prop.size * 2, prop.size * 2); else { c.beginPath(); c.arc(0, 0, prop.size, 0, Math.PI * 2); c.stroke(); } c.restore();
+  }
+  for (const obstacle of state.obstacles ?? []) {
+    if (obstacle.kind === 'building') for (const wall of buildingWallRects(obstacle)) c.strokeRect(wall.x, wall.y, wall.w, wall.h);
+    else if (['tree', 'rock', 'cactus'].includes(obstacle.kind)) { c.beginPath(); c.arc(obstacle.x, obstacle.y, obstacle.r ?? 14, 0, Math.PI * 2); c.stroke(); }
+    else if (obstacle.kind !== 'bush') c.strokeRect(obstacle.x, obstacle.y, obstacle.w ?? 60, obstacle.h ?? 60);
+  }
+  for (const wall of state.walls ?? []) c.strokeRect(wall.x, wall.y, wall.w, wall.h);
+  for (const device of state.cityDevices ?? []) if (device.kind === 'gate' && !device.active) c.strokeRect(device.x - device.w / 2, device.y - device.h / 2, device.w, device.h);
+  c.setLineDash([]); c.restore();
+}
+
+function drawWeatherOverlay(c: CanvasRenderingContext2D, state: GameState, camX: number, camY: number, width: number, height: number): void {
+  const event = state.dynamicEvent;
+  if (!event || event.phase !== 'active' || !['rain', 'snowfall', 'sandstorm', 'fog'].includes(event.kind)) return;
+  const reach = event.radius + Math.hypot(width, height) * 0.65;
+  if ((camX - event.x) ** 2 + (camY - event.y) ** 2 > reach * reach) return;
+  const frame = state.frame ?? 0;
+  c.save();
+  if (event.kind === 'fog') {
+    c.fillStyle = 'rgba(205,218,204,.13)'; c.fillRect(0, 0, width, height);
+    for (let i = 0; i < 6; i += 1) {
+      const y = (i * 107 + frame * 0.45) % (height + 120) - 60;
+      c.fillStyle = `rgba(220,230,219,${0.018 + (i % 3) * 0.008})`; c.fillRect(0, y, width, 34 + (i % 3) * 15);
+    }
+  } else if (event.kind === 'rain') {
+    c.fillStyle = 'rgba(42,74,111,.06)'; c.fillRect(0, 0, width, height);
+    c.strokeStyle = 'rgba(195,220,244,.38)'; c.lineWidth = 1;
+    for (let i = 0; i < 82; i += 1) {
+      const x = (i * 83 + frame * 5) % (width + 20) - 10;
+      const y = (i * 137 + frame * 11) % (height + 20) - 10;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x - 5, y + 13); c.stroke();
+    }
+  } else if (event.kind === 'snowfall') {
+    c.fillStyle = 'rgba(213,235,246,.05)'; c.fillRect(0, 0, width, height);
+    c.fillStyle = 'rgba(244,250,255,.55)';
+    for (let i = 0; i < 60; i += 1) {
+      const x = (i * 97 + Math.sin((frame + i * 17) * 0.015) * 24) % width;
+      const y = (i * 151 + frame * (0.7 + (i % 4) * 0.13)) % height;
+      c.beginPath(); c.arc(x, y, 1 + (i % 3) * 0.45, 0, Math.PI * 2); c.fill();
+    }
+  } else {
+    c.fillStyle = 'rgba(188,150,93,.11)'; c.fillRect(0, 0, width, height);
+    c.fillStyle = 'rgba(224,204,160,.34)';
+    for (let i = 0; i < 44; i += 1) {
+      const x = (i * 139 + frame * (2.1 + i % 3)) % width;
+      const y = (i * 83 + Math.sin((frame + i * 9) * 0.04) * 12) % height;
+      c.fillRect(x, y, 2 + i % 3, 1.5);
+    }
+  }
   c.restore();
 }
 
@@ -2204,6 +2398,8 @@ function draw(state: GameState, playerId: string): void {
     if (!isObstacleVisible(viewport, obstacle)) continue;
     drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle); drawEnvironmentalDamage(ctx!, obstacle); drawnObstacles += 1;
   }
+  drawCityDevices(ctx!, (state.cityDevices ?? []).filter((device) => isWorldPointVisible(viewport, device.x, device.y, 55)));
+  for (const prop of state.physicsProps ?? []) if (isWorldPointVisible(viewport, prop.x, prop.y, 34)) drawPhysicsProp(ctx!, prop);
   let drawnVehicles = 0;
   for (const vehicle of state.vehicles ?? []) if (isWorldPointVisible(viewport, vehicle.x, vehicle.y, 70)) { drawVehicle(ctx!, vehicle); drawnVehicles += 1; }
   let drawnNpcs = 0;
@@ -2234,10 +2430,12 @@ function draw(state: GameState, playerId: string): void {
   const localAvatar = state.players?.[playerId];
   if (localAvatar && !localAvatar.vehicleId && isWorldPointVisible(viewport, localAvatar.x, localAvatar.y, 52)) { drawPlayer(ctx!, localAvatar, playerId); drawnPlayers += 1; }
   lastRenderCounts = { obstacles: drawnObstacles, loot: drawnLoot, walls: drawnWalls, players: drawnPlayers, vehicles: drawnVehicles, npcs: drawnNpcs };
+  drawPhysicsShapes(ctx!, state);
   if (buildModeActive && state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0 && !player.inPlane && !player.parachuting) drawBuildPreview(ctx!, state, player, width, height, camX, camY, zoom);
   for (const flash of muzzleFlashes) if (isWorldPointVisible(viewport, flash.x, flash.y, 48)) drawMuzzleFlash(ctx!, flash);
   ctx!.restore();
 
+  drawWeatherOverlay(ctx!, state, camX, camY, width, height);
   drawMinimap(ctx!, state, playerId, width);
   drawTelemetry(ctx!, width);
   drawDynamicEventHud(ctx!, state, width);
@@ -2258,6 +2456,14 @@ function draw(state: GameState, playerId: string): void {
         if (nearbyMerchant && nearestVehicleDistance >= 54 * 54) nearby = (player.coins ?? 0) >= 10 ? `PRESS E  ${nearbyMerchant.name.toUpperCase()} • 10 COINS = HEAL` : `${nearbyMerchant.name.toUpperCase()} • NEED 10 COINS`;
       }
       let nearestDistance = 112 * 112;
+      if (!nearby) for (const device of state.cityDevices ?? []) {
+        const d = (player.x - device.x) ** 2 + (player.y - device.y) ** 2;
+        const range = device.kind === 'lift' ? 52 * 52 : 42 * 42;
+        if (d < range && d < nearestDistance) {
+          nearestDistance = d;
+          nearby = device.kind === 'gate' ? `PRESS E  ${device.active ? 'CLOSE' : 'OPEN'} GATE` : device.kind === 'signal' ? 'PRESS E  CHANGE TRAFFIC LIGHT' : 'PRESS E  USE LIFT';
+        }
+      }
       if (!nearby) for (const chest of state.chests ?? []) {
         const d = (player.x - chest.x) ** 2 + (player.y - chest.y) ** 2;
         if (d < nearestDistance) { nearestDistance = d; nearby = 'PRESS E  OPEN CHEST'; }
