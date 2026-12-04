@@ -128,7 +128,7 @@ This release keeps the existing weapon roster and focuses new gameplay on the ex
 ## Update v0.11 — empty-slot visuals and reliable audio playback
 
 - The held-item graphic is now drawn only when the selected slot contains a weapon. Empty slots are visibly empty for humans and bots.
-- Audio files are stored under `client/assets/`, the client-served asset directory, and URLs are resolved relative to the client module so the published client can load them.
+- Audio files are stored in the project-root `assets/` directory, which modd.io publishes alongside the bundled `main.js`. The client resolves each sound with a relative `new URL("./assets/<file>", import.meta.url)` path. The audio pool preloads and primes media elements on the first user gesture; console errors include the exact missing URL when an asset fails to load.
 - Shot sounds are triggered from newly observed projectiles for players and bots, with an ammo-change fallback when a short projectile is missed by a render snapshot. Shotgun pellets are grouped so they do not play one sound per pellet.
 - Reload audio triggers when the reload state begins. The death sound detects the transition into a dead/respawning/eliminated state, instead of waiting for the final eliminated flag.
 - Audio assets are preloaded after a real user gesture; playback errors and missing-file errors are logged to the browser console for easier diagnosis.
