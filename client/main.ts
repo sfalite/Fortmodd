@@ -4,7 +4,8 @@ const WORLD_W = 6000;
 const WORLD_H = 4500;
 const LAND_MARGIN = 260;
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
-const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
+const VICTORY_FRAMES = 200; // winner scoreboard remains for ten seconds
+const INTERMISSION_FRAMES = 200; // compatibility for rooms still reporting the older phase
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 const serverMenu = document.querySelector<HTMLDivElement>('#server-menu');
 const serverList = document.querySelector<HTMLDivElement>('#server-list');
@@ -169,7 +170,7 @@ function getInput() {
 type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol' | 'carbine' | 'dmr' | 'minigun' | 'launcher' | 'grenade' | 'energy_blaster'; ammo: number; reserve: number };
 type Player = {
   id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number;
-  deadFrames: number; eliminated?: boolean; kills: number; deaths: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
+  deadFrames: number; eliminated?: boolean; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
 };
@@ -662,7 +663,7 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
   // The playable island floats in an ocean that extends beyond the visible map edges.
   c.fillStyle = '#147fa5'; c.fillRect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
   c.save();
-  c.strokeStyle = 'rgba(204,245,245,.18)'; c.lineWidth = 2;
+  const oceanTime = performance.now() * 0.001;
   const waveStep = 150;
   const minX = Math.floor((camX - width / (2 * zoom)) / waveStep) * waveStep;
   const maxX = camX + width / (2 * zoom) + waveStep;
@@ -670,8 +671,20 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
   const maxY = camY + height / (2 * zoom) + waveStep;
   for (let wx = minX; wx < maxX; wx += waveStep) {
     for (let wy = minY; wy < maxY; wy += waveStep) {
-      if (wx > 0 && wx < WORLD_W && wy > 0 && wy < WORLD_H) continue;
-      c.beginPath(); c.ellipse(wx + 35, wy + 45, 18, 5, -0.15, 0, Math.PI * 2); c.stroke();
+      const phase = oceanTime * 1.35 + wx * 0.0021 + wy * 0.0032;
+      const driftX = Math.sin(phase) * 17;
+      const driftY = Math.cos(phase * 0.78) * 9;
+      const swell = Math.sin(phase * 1.45);
+      c.strokeStyle = `rgba(204,245,245,${0.12 + (swell + 1) * 0.045})`;
+      c.lineWidth = 1.5 + (swell + 1) * 0.35;
+      c.beginPath();
+      c.ellipse(wx + 35 + driftX, wy + 45 + driftY, 17 + swell * 3, 4.5 + Math.cos(phase) * 1.1, -0.15 + Math.sin(phase * 0.55) * 0.09, 0, Math.PI * 2);
+      c.stroke();
+      c.strokeStyle = `rgba(236,255,248,${0.06 + (Math.cos(phase * 1.1) + 1) * 0.025})`;
+      c.lineWidth = 1;
+      c.beginPath();
+      c.ellipse(wx + 42 + driftX * 0.72, wy + 49 + driftY * 0.68, 9 + Math.cos(phase) * 2, 2.3, -0.1, 0, Math.PI * 2);
+      c.stroke();
     }
   }
   c.restore();
@@ -1124,6 +1137,71 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
   }
 }
 
+function drawVictoryOverlay(c: CanvasRenderingContext2D, state: GameState, width: number, height: number): void {
+  const players = Object.values(state.players ?? {});
+  const ranked = players.sort((a, b) =>
+    (b.kills ?? 0) - (a.kills ?? 0) ||
+    (b.damageDealt ?? 0) - (a.damageDealt ?? 0) ||
+    (b.wins ?? 0) - (a.wins ?? 0) ||
+    a.name.localeCompare(b.name)
+  );
+  const availableRows = Math.max(1, Math.min(6, Math.floor((height - 190) / 23)));
+  const rows = ranked.slice(0, availableRows);
+  const rowHeight = 23;
+  const cardW = Math.min(650, width - 24);
+  const cardH = Math.min(height - 16, 158 + rows.length * rowHeight);
+  const x = (width - cardW) / 2;
+  const y = (height - cardH) / 2;
+  const winner = state.winnerId ? state.players[state.winnerId] : undefined;
+  const elapsed = Math.max(0, state.frame - state.phaseFrame);
+  const timeLeft = Math.max(0, Math.ceil((VICTORY_FRAMES - elapsed) / 20));
+  const narrow = cardW < 420;
+
+  c.fillStyle = 'rgba(4,13,8,.65)';
+  c.fillRect(0, 0, width, height);
+  c.save();
+  c.fillStyle = 'rgba(12,27,18,.97)';
+  roundRect(c, x, y, cardW, cardH, 15); c.fill();
+  c.strokeStyle = 'rgba(243,201,67,.86)'; c.lineWidth = 2; c.stroke();
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillStyle = '#f5d45e'; c.font = `900 ${narrow ? 21 : 26}px system-ui`;
+  c.fillText(winner ? `${winner.name.toUpperCase()} WINS!` : 'NO SURVIVOR', width / 2, y + 30, cardW - 28);
+  c.fillStyle = '#eef5e8'; c.font = '600 11px system-ui';
+  c.fillText(`ROUND ${state.round} • WINNER SCREEN`, width / 2, y + 53);
+  c.fillStyle = '#f6e9a7'; c.font = '800 12px system-ui';
+  c.fillText(`NEXT ROUND IN ${timeLeft}s`, width / 2, y + 74);
+
+  const tableTop = y + 95;
+  const playerX = x + 16;
+  const killsX = x + cardW - (narrow ? 122 : 205);
+  const damageX = x + cardW - (narrow ? 72 : 119);
+  const winsX = x + cardW - (narrow ? 26 : 43);
+  c.strokeStyle = 'rgba(255,255,255,.14)'; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(x + 12, tableTop - 8); c.lineTo(x + cardW - 12, tableTop - 8); c.stroke();
+  c.font = '800 9px system-ui'; c.fillStyle = '#9fbea1'; c.textBaseline = 'middle';
+  c.textAlign = 'left'; c.fillText('PLAYER', playerX, tableTop + 2);
+  c.textAlign = 'center'; c.fillText(narrow ? 'K' : 'KILLS', killsX, tableTop + 2);
+  c.fillText('DMG', damageX, tableTop + 2);
+  c.fillText(narrow ? 'W' : 'WINS', winsX, tableTop + 2);
+
+  rows.forEach((entry, index) => {
+    const rowY = tableTop + 19 + index * rowHeight;
+    if (entry.id === state.winnerId) {
+      c.fillStyle = 'rgba(243,201,67,.11)';
+      roundRect(c, x + 10, rowY - 9, cardW - 20, rowHeight, 5); c.fill();
+    }
+    c.fillStyle = index === 0 ? '#f4d46b' : '#e8f0e4';
+    c.font = '700 10px system-ui'; c.textAlign = 'left';
+    const playerLabel = `${index + 1}. ${entry.name}${entry.isBot ? ' (BOT)' : ''}`;
+    c.fillText(playerLabel, playerX, rowY + 2, Math.max(66, killsX - playerX - 18));
+    c.textAlign = 'center'; c.fillStyle = '#e8f0e4';
+    c.fillText(String(entry.kills ?? 0), killsX, rowY + 2);
+    c.fillText(String(Math.round(entry.damageDealt ?? 0)), damageX, rowY + 2);
+    c.fillStyle = '#f5d45e'; c.fillText(String(entry.wins ?? 0), winsX, rowY + 2);
+  });
+  c.restore();
+}
+
 function drawPhaseMessage(c: CanvasRenderingContext2D, width: number, height: number, title: string, subtitle: string): void {
   c.fillStyle = 'rgba(8, 20, 12, .48)'; c.fillRect(0, 0, width, height);
   const cardW = Math.min(520, width - 36);
@@ -1141,6 +1219,8 @@ function draw(state: GameState, playerId: string): void {
   const width = canvas!.clientWidth || window.innerWidth;
   const height = canvas!.clientHeight || window.innerHeight;
   const player = state.players?.[playerId];
+  const canUseCrosshair = state.phase === 'playing' && !!player && !player.eliminated && player.deadFrames === 0 && !!serverMenu?.hidden;
+  canvas!.style.cursor = canUseCrosshair ? 'none' : 'default';
   const livePlayers = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0);
   const spectateTarget = player?.eliminated
     ? ((state.winnerId && state.players[state.winnerId]) || livePlayers[0])
@@ -1229,15 +1309,14 @@ function draw(state: GameState, playerId: string): void {
     const timeLeft = Math.max(0, Math.ceil((MATCH_COUNTDOWN_FRAMES - (state.frame - state.phaseFrame)) / 20));
     drawPhaseMessage(ctx!, width, height, `MATCH STARTS IN ${timeLeft}`, 'Get ready! The battle begins when the countdown ends.');
   } else if (state.phase === 'victory') {
-    const winner = state.winnerId ? state.players[state.winnerId] : undefined;
-    drawPhaseMessage(ctx!, width, height, winner ? `${winner.name.toUpperCase()} WINS!` : 'NO SURVIVOR', 'Last survivor standing • Next round starts soon');
+    drawVictoryOverlay(ctx!, state, width, height);
   } else {
     const timeLeft = Math.max(0, Math.ceil((INTERMISSION_FRAMES - (state.frame - state.phaseFrame)) / 20));
     const winner = state.winnerId ? state.players[state.winnerId] : undefined;
     drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `${winner ? `${winner.name} won` : 'No winner'}${timeLeft > 0 ? ` • Next round in ${timeLeft}s` : ''} • Player colors change each new round`);
   }
 
-  if (state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0) {
+  if (canUseCrosshair) {
     drawCrosshair(ctx!, keys.mouse.x, keys.mouse.y, keys.mouse.down);
   }
 }
