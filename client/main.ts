@@ -3,6 +3,7 @@ import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchR
 const WORLD_W = 6000;
 const WORLD_H = 4500;
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
+const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 const serverMenu = document.querySelector<HTMLDivElement>('#server-menu');
 const serverList = document.querySelector<HTMLDivElement>('#server-list');
@@ -30,22 +31,38 @@ const keys = controls(canvas, {
 let dpr = 1;
 let pickupKeyHeld = false;
 let jumpHeld = false;
-// Latch quick slot taps so a short key press is not lost between simulation ticks.
 let pendingSlotSelection = 0;
+let pendingSlotFrames = 0;
+let pendingJumpFrames = 0;
+let pendingBuildFrames = 0;
+let pendingReloadFrames = 0;
+let pendingPickupFrames = 0;
+const INPUT_LATCH_FRAMES = 15; // about 250 ms at 60 Hz; spans several 20 Hz simulation ticks
 
-// Space is tracked as a held state so the drop input is not lost between network ticks.
+function queueSlotSelection(slot: number): void {
+  pendingSlotSelection = slot;
+  pendingSlotFrames = INPUT_LATCH_FRAMES;
+}
+
 window.addEventListener('keydown', (event: KeyboardEvent) => {
-  if (event.key.toLowerCase() === 'e') pickupKeyHeld = true;
-  if (event.key === '1' || event.key === '2' || event.key === '3') {
-    pendingSlotSelection = Number(event.key);
+  if (event.key.toLowerCase() === 'e') { pickupKeyHeld = true; if (!event.repeat) pendingPickupFrames = INPUT_LATCH_FRAMES; }
+  if (!event.repeat && event.key.toLowerCase() === 'q') pendingBuildFrames = INPUT_LATCH_FRAMES;
+  if (!event.repeat && event.key.toLowerCase() === 'r') pendingReloadFrames = INPUT_LATCH_FRAMES;
+  if (!event.repeat && (event.key === '1' || event.key === '2' || event.key === '3')) {
+    queueSlotSelection(Number(event.key));
+    event.preventDefault();
   }
-  if (event.code === 'Space') { jumpHeld = true; event.preventDefault(); }
+  if (event.code === 'Space') {
+    if (!event.repeat) pendingJumpFrames = INPUT_LATCH_FRAMES;
+    jumpHeld = true;
+    event.preventDefault();
+  }
 });
 window.addEventListener('keyup', (event: KeyboardEvent) => {
   if (event.key.toLowerCase() === 'e') pickupKeyHeld = false;
   if (event.code === 'Space') jumpHeld = false;
 });
-window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; pendingSlotSelection = 0; });
+window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; pendingSlotSelection = 0; pendingSlotFrames = 0; pendingJumpFrames = 0; pendingBuildFrames = 0; pendingReloadFrames = 0; pendingPickupFrames = 0; });
 
 // Inventory cards are clickable. Capture the pointer before the canvas aim/fire handler
 // so clicking a card cannot also fire or move the player.
@@ -66,7 +83,7 @@ window.addEventListener('pointerdown', (event: PointerEvent) => {
   const index = Math.floor(offset / (slotW + gap));
   const withinSlot = offset - index * (slotW + gap);
   if (index < 0 || index > 2 || withinSlot > slotW) return;
-  pendingSlotSelection = index + 1;
+  queueSlotSelection(index + 1);
   event.preventDefault();
   event.stopImmediatePropagation();
 }, true);
@@ -92,20 +109,29 @@ function aimToU16(): number {
 
 function getInput() {
   const movement = keys.move();
-  const latchedSlot = pendingSlotSelection;
-  pendingSlotSelection = 0;
+  const latchedSlot = pendingSlotFrames > 0 ? pendingSlotSelection : 0;
+  if (pendingSlotFrames > 0) pendingSlotFrames -= 1;
+  if (pendingSlotFrames === 0) pendingSlotSelection = 0;
+  const jumpPulse = pendingJumpFrames > 0;
+  if (pendingJumpFrames > 0) pendingJumpFrames -= 1;
+  const buildPulse = pendingBuildFrames > 0;
+  if (pendingBuildFrames > 0) pendingBuildFrames -= 1;
+  const reloadPulse = pendingReloadFrames > 0;
+  if (pendingReloadFrames > 0) pendingReloadFrames -= 1;
+  const pickupPulse = pendingPickupFrames > 0;
+  if (pendingPickupFrames > 0) pendingPickupFrames -= 1;
   return {
     move: [Math.max(-127, Math.min(127, Math.round(movement[0] * 127))), Math.max(-127, Math.min(127, Math.round(movement[1] * 127)))] as [number, number],
     aim: aimToU16(),
     buttons: {
       fire: keys.mouse.down,
-      build: keys.pressed('q'),
-      pickup: pickupKeyHeld || keys.pressed('e'),
-      reload: keys.pressed('r'),
-      slot1: keys.pressed('1') || latchedSlot === 1,
-      slot2: keys.pressed('2') || latchedSlot === 2,
-      slot3: keys.pressed('3') || latchedSlot === 3,
-      jump: jumpHeld,
+      build: keys.pressed('q') || buildPulse,
+      pickup: pickupKeyHeld || keys.pressed('e') || pickupPulse,
+      reload: keys.pressed('r') || reloadPulse,
+      slot1: latchedSlot ? latchedSlot === 1 : keys.pressed('1'),
+      slot2: latchedSlot ? latchedSlot === 2 : keys.pressed('2'),
+      slot3: latchedSlot ? latchedSlot === 3 : keys.pressed('3'),
+      jump: jumpHeld || jumpPulse,
     },
   };
 }
@@ -113,7 +139,7 @@ function getInput() {
 type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol'; ammo: number; reserve: number };
 type Player = {
   id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number;
-  deadFrames: number; kills: number; deaths: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
+  deadFrames: number; eliminated?: boolean; kills: number; deaths: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
 };
@@ -126,7 +152,7 @@ type GameState = {
   players: Record<string, Player>; obstacles: Obstacle[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[];
   storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   frame: number; roundFrame: number; round: number;
-  phase: 'waiting' | 'countdown' | 'playing' | 'intermission'; phaseFrame: number;
+  phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
 };
 
 const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol' };
@@ -343,6 +369,7 @@ function drawBullet(c: CanvasRenderingContext2D, bullet: Bullet): void {
 }
 
 function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string): void {
+  if (player.eliminated) return;
   if (player.deadFrames > 0) {
     c.save(); c.translate(player.x, player.y);
     c.strokeStyle = 'rgba(255,255,255,.72)'; c.lineWidth = 3;
@@ -419,7 +446,7 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
     c.fillStyle = '#ffda5c'; c.beginPath(); c.moveTo(px + 5, py); c.lineTo(px - 3, py - 3); c.lineTo(px - 3, py + 3); c.closePath(); c.fill();
   }
   for (const player of Object.values(state.players)) {
-    if (player.deadFrames > 0) continue;
+    if (player.eliminated || player.deadFrames > 0) continue;
     c.fillStyle = colorForPlayer(player);
     c.beginPath(); c.arc(x + player.x / WORLD_W * mw, y + player.y / WORLD_H * mh, player.id === localId ? 3.5 : 2.4, 0, Math.PI * 2); c.fill();
   }
@@ -441,7 +468,7 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
   drawBar(c, left, top + 23, 166, 18, player.shield, '#4faeff', 'SHIELD');
   c.fillStyle = 'rgba(16,32,22,.76)'; roundRect(c, left, top + 49, 166, 37, 6); c.fill();
   c.font = 'bold 11px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(`ELIMS  ${player.kills}   •   COINS ${player.coins ?? 0}`, left + 9, top + 62);
-  c.fillStyle = '#d3ddcb'; c.font = '10px system-ui'; c.fillText(`RESPAWNS  ${player.deaths}`, left + 9, top + 76);
+  c.fillStyle = '#d3ddcb'; c.font = '10px system-ui'; c.fillText(`DEATHS  ${player.deaths}`, left + 9, top + 76);
 
   const slots = player.weapons ?? [];
   const slotW = 76;
@@ -470,14 +497,14 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
   if (player.magnetFrames > 0) buffs.push(`MAGNET ${Math.ceil(player.magnetFrames / 20)}s`);
   if (buffs.length) { c.fillStyle = 'rgba(15,31,22,.78)'; roundRect(c, left, top + 93, 190, 20 + 15 * buffs.length, 6); c.fill(); c.font = 'bold 9px system-ui'; c.fillStyle = '#fff0a6'; c.textAlign = 'left'; buffs.forEach((buff, i) => c.fillText(buff, left + 8, top + 107 + i * 14)); }
 
-  const aliveCount = Object.values(state.players).filter((p) => p.deadFrames === 0).length;
+  const aliveCount = Object.values(state.players).filter((p) => !p.eliminated && p.deadFrames === 0 && p.health > 0).length;
   const seconds = Math.max(0, Math.ceil((600 - state.roundFrame) / 20));
   const stormText = state.roundFrame < 600 ? `STORM IN ${seconds}s` : 'STORM ACTIVE';
   c.fillStyle = 'rgba(15,31,22,.82)'; roundRect(c, width / 2 - 76, 17, 152, 31, 7); c.fill();
   c.fillStyle = state.roundFrame < 600 ? '#f5e9ad' : '#9dd5ff'; c.font = 'bold 11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(stormText, width / 2, 28);
   c.fillStyle = '#f1f4e8'; c.font = '9px system-ui'; c.fillText(`${aliveCount} IN MATCH`, width / 2, 40);
 
-  if (player.deadFrames > 0) {
+  if (!player.eliminated && player.deadFrames > 0) {
     c.fillStyle = 'rgba(9,20,13,.72)'; c.fillRect(0, 0, width, height);
     c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '900 28px system-ui'; c.fillText('ELIMINATED', width / 2, height / 2 - 10);
     c.font = 'bold 14px system-ui'; c.fillStyle = '#f6d568'; c.fillText(`Respawning in ${Math.ceil(player.deadFrames / 20)}…`, width / 2, height / 2 + 24);
@@ -501,8 +528,13 @@ function draw(state: GameState, playerId: string): void {
   const width = canvas!.clientWidth || window.innerWidth;
   const height = canvas!.clientHeight || window.innerHeight;
   const player = state.players?.[playerId];
-  const camX = player?.x ?? WORLD_W / 2;
-  const camY = player?.y ?? WORLD_H / 2;
+  const livePlayers = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0);
+  const spectateTarget = player?.eliminated
+    ? ((state.winnerId && state.players[state.winnerId]) || livePlayers[0])
+    : undefined;
+  const cameraPlayer = spectateTarget || player;
+  const camX = cameraPlayer?.x ?? WORLD_W / 2;
+  const camY = cameraPlayer?.y ?? WORLD_H / 2;
   const zoom = width < 520 ? 0.85 : 1;
 
   ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -525,8 +557,8 @@ function draw(state: GameState, playerId: string): void {
 
   drawMinimap(ctx!, state, playerId, width);
   if (state.phase === 'playing') {
-    drawHud(ctx!, state, player, width, height);
-    if (player && player.deadFrames === 0) {
+    if (player && !player.eliminated) drawHud(ctx!, state, player, width, height);
+    if (player && !player.eliminated && player.deadFrames === 0) {
       let nearby = '';
       let nearestDistance = 112 * 112;
       for (const chest of state.chests ?? []) {
@@ -542,16 +574,28 @@ function draw(state: GameState, playerId: string): void {
         ctx!.fillStyle = '#fff5bf'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.font = 'bold 11px system-ui'; ctx!.fillText(nearby, width / 2, height / 2 + 59);
       }
     }
-    if (player?.inPlane || player?.parachuting) {
+    if (player && !player.eliminated && (player.inPlane || player.parachuting)) {
       const title = player.inPlane ? 'SPACE TO JUMP' : 'PARACHUTE DEPLOYED';
       const subtitle = player.inPlane ? 'Choose your landing spot • steer with WASD' : `Steer with WASD • landing in ${Math.max(0, Math.ceil((player.parachuteFrames ?? 0) / 20))}s`;
       ctx!.fillStyle = 'rgba(15,31,22,.84)'; roundRect(ctx!, width / 2 - 142, 58, 284, 42, 8); ctx!.fill();
       ctx!.fillStyle = '#ffe68c'; ctx!.font = '900 12px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.fillText(title, width / 2, 72);
       ctx!.fillStyle = '#f1f6e9'; ctx!.font = '10px system-ui'; ctx!.fillText(subtitle, width / 2, 87);
     }
-    ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 230, height - 22, 460, 16, 5); ctx!.fill();
-    ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
-    ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS  •  SPACE DROP', width / 2, height - 14);
+    if (player && !player.eliminated) {
+      ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 230, height - 22, 460, 16, 5); ctx!.fill();
+      ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
+      ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E LOOT  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS  •  SPACE DROP', width / 2, height - 14);
+    }
+    if (player?.eliminated) {
+      const targetName = spectateTarget?.name || 'the arena';
+      const alive = livePlayers.length;
+      const bannerW = Math.min(380, width - 24);
+      const bannerX = (width - bannerW) / 2;
+      ctx!.fillStyle = 'rgba(15,31,22,.9)'; roundRect(ctx!, bannerX, 56, bannerW, 58, 10); ctx!.fill();
+      ctx!.strokeStyle = 'rgba(243,201,67,.8)'; ctx!.lineWidth = 2; ctx!.stroke();
+      ctx!.fillStyle = '#f3d15a'; ctx!.font = '900 15px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.fillText('SPECTATING', width / 2, 73);
+      ctx!.fillStyle = '#e4ecde'; ctx!.font = '600 11px system-ui'; ctx!.fillText(`Following ${targetName} • ${alive} survivor${alive === 1 ? '' : 's'} remaining`, width / 2, 94, bannerW - 18);
+    }
   } else if (state.phase === 'waiting') {
     const allPlayers = Object.values(state.players ?? {});
     const humans = allPlayers.filter((p) => !p.isBot).length;
@@ -563,9 +607,13 @@ function draw(state: GameState, playerId: string): void {
   } else if (state.phase === 'countdown') {
     const timeLeft = Math.max(0, Math.ceil((MATCH_COUNTDOWN_FRAMES - (state.frame - state.phaseFrame)) / 20));
     drawPhaseMessage(ctx!, width, height, `MATCH STARTS IN ${timeLeft}`, 'Get ready! The battle begins when the countdown ends.');
+  } else if (state.phase === 'victory') {
+    const winner = state.winnerId ? state.players[state.winnerId] : undefined;
+    drawPhaseMessage(ctx!, width, height, winner ? `${winner.name.toUpperCase()} WINS!` : 'NO SURVIVOR', 'Last survivor standing • Next round starts soon');
   } else {
-    const timeLeft = Math.max(0, Math.ceil((200 - (state.frame - state.phaseFrame)) / 20));
-    drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `Next round starts soon${timeLeft > 0 ? ` • ${timeLeft}s` : ''} • Player colors change each new round`);
+    const timeLeft = Math.max(0, Math.ceil((INTERMISSION_FRAMES - (state.frame - state.phaseFrame)) / 20));
+    const winner = state.winnerId ? state.players[state.winnerId] : undefined;
+    drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `${winner ? `${winner.name} won` : 'No winner'}${timeLeft > 0 ? ` • Next round in ${timeLeft}s` : ''} • Player colors change each new round`);
   }
 }
 
