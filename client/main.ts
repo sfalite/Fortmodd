@@ -17,6 +17,13 @@ if (!canvas) throw new Error('Fortmodd could not find its canvas.');
 const ctx = canvas.getContext('2d');
 if (!ctx) throw new Error('Fortmodd could not create a 2D canvas context.');
 
+// Client-side performance telemetry. Ping is read from the modd.io connection's own report.
+let displayedFps = 0;
+let fpsFramesSinceSample = 0;
+let fpsSampleStartedAt = performance.now();
+let networkPingMs: number | null = null;
+let lastPingSampleAt = 0;
+
 const keys = controls(canvas, {
   buttons: [
     { key: 'e', label: 'Loot' },
@@ -176,6 +183,14 @@ type GameState = {
   frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
 };
+
+type MuzzleFlash = { x: number; y: number; angle: number; life: number; maxLife: number };
+type MuzzleObservation = { slot: number; type: string | null; ammo: number | null; dead: boolean; inPlane: boolean; parachuting: boolean };
+const muzzleFlashes: MuzzleFlash[] = [];
+const lastSparkBulletIds = new Set<string>();
+const lastMuzzleObservation = new Map<string, MuzzleObservation>();
+const lastMuzzleFlashAt = new Map<string, number>();
+let muzzleTrackingInitialized = false;
 
 const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol' };
 const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
@@ -344,6 +359,167 @@ function updateGameAudio(state: GameState, localId: string): void {
   for (const id of Array.from(lastPlayerAudioObservations.keys())) {
     if (!currentlyPresent.has(id)) lastPlayerAudioObservations.delete(id);
   }
+}
+
+function sampleRuntimeTelemetry(game: { inspect?: () => unknown }): void {
+  const now = performance.now();
+  fpsFramesSinceSample += 1;
+  const fpsElapsed = now - fpsSampleStartedAt;
+  if (fpsElapsed >= 500) {
+    displayedFps = Math.round((fpsFramesSinceSample * 1000) / Math.max(1, fpsElapsed));
+    fpsFramesSinceSample = 0;
+    fpsSampleStartedAt = now;
+  }
+
+  // The SDK documents report.pingMs as the room round-trip time; it is null until sampled.
+  if (now - lastPingSampleAt >= 500) {
+    lastPingSampleAt = now;
+    try {
+      const inspection = game.inspect?.() as { report?: { pingMs?: number | null } } | undefined;
+      const value = inspection?.report?.pingMs;
+      networkPingMs = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : null;
+    } catch {
+      networkPingMs = null;
+    }
+  }
+}
+
+function drawTelemetry(c: CanvasRenderingContext2D, width: number): void {
+  const mw = width < 520 ? 128 : 174;
+  const mh = mw * WORLD_H / WORLD_W;
+  const x = width - mw - 23;
+  // This panel sits directly below the minimap and its legend.
+  const y = 18 - 5 + mh + 86 + 6;
+  const panelW = mw + 10;
+  const panelH = 36;
+  c.save();
+  c.fillStyle = 'rgba(12,27,19,.92)';
+  roundRect(c, x, y, panelW, panelH, 7); c.fill();
+  c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 1; c.stroke();
+  const half = panelW / 2;
+  c.fillStyle = '#a5ef9b'; c.beginPath(); c.arc(x + 10, y + panelH / 2, 2.3, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#eef7e8'; c.font = width < 520 ? 'bold 9px system-ui' : 'bold 10px system-ui';
+  c.textAlign = 'left'; c.textBaseline = 'middle';
+  c.fillText(`FPS ${displayedFps || '--'}`, x + 16, y + panelH / 2);
+  c.fillStyle = networkPingMs === null ? '#d3dcca' : networkPingMs < 90 ? '#a5ef9b' : networkPingMs < 180 ? '#f5db76' : '#ff9a87';
+  c.beginPath(); c.arc(x + half + 4, y + panelH / 2, 2.3, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#eef7e8';
+  c.fillText(`MS ${networkPingMs === null ? '--' : networkPingMs}`, x + half + 10, y + panelH / 2);
+  c.restore();
+}
+
+function drawCrosshair(c: CanvasRenderingContext2D, x: number, y: number, firing: boolean): void {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  const gap = firing ? 6 : 4;
+  const arm = firing ? 12 : 10;
+  c.save();
+  c.translate(Math.max(0, Math.min(canvas!.clientWidth, x)), Math.max(0, Math.min(canvas!.clientHeight, y)));
+  c.lineCap = 'round';
+  c.strokeStyle = 'rgba(10,22,14,.92)'; c.lineWidth = 3.4;
+  c.beginPath();
+  c.moveTo(-arm, 0); c.lineTo(-gap, 0); c.moveTo(gap, 0); c.lineTo(arm, 0);
+  c.moveTo(0, -arm); c.lineTo(0, -gap); c.moveTo(0, gap); c.lineTo(0, arm);
+  c.stroke();
+  c.strokeStyle = firing ? '#ffd96a' : '#f8fff2'; c.lineWidth = 1.45;
+  c.beginPath();
+  c.moveTo(-arm, 0); c.lineTo(-gap, 0); c.moveTo(gap, 0); c.lineTo(arm, 0);
+  c.moveTo(0, -arm); c.lineTo(0, -gap); c.moveTo(0, gap); c.lineTo(0, arm);
+  c.stroke();
+  c.fillStyle = '#fff'; c.beginPath(); c.arc(0, 0, 1.25, 0, Math.PI * 2); c.fill();
+  c.restore();
+}
+
+function spawnMuzzleFlash(player: Player, angle: number, now: number): void {
+  const previousAt = lastMuzzleFlashAt.get(player.id) ?? -Infinity;
+  // Prevent duplicate flashes for every pellet of a single shotgun shot.
+  if (now - previousAt < 42) return;
+  lastMuzzleFlashAt.set(player.id, now);
+  muzzleFlashes.push({
+    x: player.x + Math.cos(angle) * 30,
+    y: player.y + Math.sin(angle) * 30,
+    angle,
+    life: 7,
+    maxLife: 7,
+  });
+  if (muzzleFlashes.length > 80) muzzleFlashes.splice(0, muzzleFlashes.length - 80);
+}
+
+function updateMuzzleFlashes(state: GameState): void {
+  for (const flash of muzzleFlashes) flash.life -= 1;
+  for (let index = muzzleFlashes.length - 1; index >= 0; index -= 1) {
+    if (muzzleFlashes[index].life <= 0) muzzleFlashes.splice(index, 1);
+  }
+
+  const players = state.players ?? {};
+  const currentBulletIds = new Set<string>();
+  const flashedOwners = new Set<string>();
+  const now = performance.now();
+  for (const bullet of state.bullets ?? []) {
+    if (!bullet?.id) continue;
+    currentBulletIds.add(bullet.id);
+    if (!muzzleTrackingInitialized || lastSparkBulletIds.has(bullet.id) || flashedOwners.has(bullet.owner)) continue;
+    const shooter = players[bullet.owner];
+    if (!shooter || shooter.eliminated || shooter.deadFrames > 0 || shooter.health <= 0 || shooter.inPlane || shooter.parachuting) continue;
+    const active = shooter.weapons?.[Math.max(0, Math.min(2, shooter.activeSlot ?? 0))] ?? null;
+    if (!active) continue;
+    spawnMuzzleFlash(shooter, Math.atan2(bullet.vy, bullet.vx), now);
+    flashedOwners.add(shooter.id);
+  }
+
+  const currentPlayerIds = new Set(Object.keys(players));
+  for (const [id, player] of Object.entries(players)) {
+    const slot = Math.max(0, Math.min(2, player.activeSlot ?? 0));
+    const weapon = player.weapons?.[slot] ?? null;
+    const current: MuzzleObservation = {
+      slot,
+      type: weapon?.type ?? null,
+      ammo: weapon?.ammo ?? null,
+      dead: !!player.eliminated || player.deadFrames > 0 || player.health <= 0,
+      inPlane: !!player.inPlane,
+      parachuting: !!player.parachuting,
+    };
+    const previous = lastMuzzleObservation.get(id);
+    // Ammo delta covers short-lived/interpolated projectile snapshots without duplicating a flash.
+    if (muzzleTrackingInitialized && previous && !flashedOwners.has(id) && !previous.dead && !current.dead && !current.inPlane && !current.parachuting &&
+        previous.slot === current.slot && previous.type && previous.type === current.type && previous.ammo !== null && current.ammo !== null && current.ammo < previous.ammo) {
+      spawnMuzzleFlash(player, player.aim, now);
+      flashedOwners.add(id);
+    }
+    lastMuzzleObservation.set(id, current);
+  }
+  for (const id of Array.from(lastMuzzleObservation.keys())) {
+    if (!currentPlayerIds.has(id)) lastMuzzleObservation.delete(id);
+  }
+  for (const id of Array.from(lastMuzzleFlashAt.keys())) {
+    if (!currentPlayerIds.has(id)) lastMuzzleFlashAt.delete(id);
+  }
+  lastSparkBulletIds.clear();
+  for (const id of currentBulletIds) lastSparkBulletIds.add(id);
+  muzzleTrackingInitialized = true;
+}
+
+function drawMuzzleFlash(c: CanvasRenderingContext2D, flash: MuzzleFlash): void {
+  const lifeRatio = Math.max(0, Math.min(1, flash.life / flash.maxLife));
+  c.save();
+  c.translate(flash.x, flash.y);
+  c.rotate(flash.angle);
+  c.globalAlpha = lifeRatio;
+  c.scale(0.72 + (1 - lifeRatio) * 0.55, 0.72 + (1 - lifeRatio) * 0.55);
+  c.globalCompositeOperation = 'lighter';
+  c.shadowColor = '#ff8b28'; c.shadowBlur = 10;
+  c.fillStyle = '#ffad37';
+  c.beginPath();
+  c.moveTo(-3, -3); c.lineTo(8, -7); c.lineTo(5, -1.5); c.lineTo(14, 0);
+  c.lineTo(5, 1.5); c.lineTo(8, 7); c.lineTo(-3, 3); c.closePath(); c.fill();
+  c.shadowBlur = 4; c.fillStyle = '#fff7c6';
+  c.beginPath(); c.moveTo(-1, -1.6); c.lineTo(7, -2); c.lineTo(4, 0); c.lineTo(7, 2); c.lineTo(-1, 1.6); c.closePath(); c.fill();
+  c.strokeStyle = '#fff2a8'; c.lineWidth = 1.4; c.lineCap = 'round';
+  c.beginPath();
+  c.moveTo(2, -4); c.lineTo(7, -9);
+  c.moveTo(4, 4); c.lineTo(9, 9);
+  c.moveTo(-3, 0); c.lineTo(-8, 0);
+  c.stroke();
+  c.restore();
 }
 
 function colorForPlayer(player: Player): string {
@@ -821,9 +997,11 @@ function draw(state: GameState, playerId: string): void {
   if (state.plane?.active) drawPlane(ctx!, state.plane);
   const sortedPlayers = Object.values(state.players ?? {}).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   for (const other of sortedPlayers) drawPlayer(ctx!, other, playerId);
+  for (const flash of muzzleFlashes) drawMuzzleFlash(ctx!, flash);
   ctx!.restore();
 
   drawMinimap(ctx!, state, playerId, width);
+  drawTelemetry(ctx!, width);
   if (state.phase === 'playing') {
     if (player && !player.eliminated) drawHud(ctx!, state, player, width, height);
     if (player && !player.eliminated && player.deadFrames === 0) {
@@ -888,6 +1066,10 @@ function draw(state: GameState, playerId: string): void {
     const timeLeft = Math.max(0, Math.ceil((INTERMISSION_FRAMES - (state.frame - state.phaseFrame)) / 20));
     const winner = state.winnerId ? state.players[state.winnerId] : undefined;
     drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `${winner ? `${winner.name} won` : 'No winner'}${timeLeft > 0 ? ` • Next round in ${timeLeft}s` : ''} • Player colors change each new round`);
+  }
+
+  if (state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0) {
+    drawCrosshair(ctx!, keys.mouse.x, keys.mouse.y, keys.mouse.down);
   }
 }
 
@@ -1019,7 +1201,9 @@ async function startGame(): Promise<void> {
   setMenuVisibility(false);
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
+    sampleRuntimeTelemetry(currentGame!);
     updateGameAudio(merged, currentGame!.player);
+    updateMuzzleFlashes(merged);
     draw(merged, currentGame!.player);
   });
 }
