@@ -219,11 +219,12 @@ type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'ca
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number; ammo?: number; reserve?: number };
-type Chest = { id: string; x: number; y: number };
+type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' };
+type DynamicEvent = { id: string; kind: 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type GameState = {
-  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[];
+  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
   storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
@@ -946,12 +947,19 @@ function drawObstacle(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
 }
 
 function drawChest(c: CanvasRenderingContext2D, chest: Chest): void {
-  c.fillStyle = 'rgba(36,49,27,.25)'; c.fillRect(chest.x - 13, chest.y - 7, 29, 24);
-  c.fillStyle = '#8d522d'; c.fillRect(chest.x - 14, chest.y - 13, 28, 23);
-  c.fillStyle = '#c88739'; c.fillRect(chest.x - 14, chest.y - 13, 28, 7);
-  c.fillStyle = '#f5d768'; c.fillRect(chest.x - 3, chest.y - 13, 6, 23); c.fillRect(chest.x - 14, chest.y - 4, 28, 4);
-  c.strokeStyle = '#70401f'; c.lineWidth = 2; c.strokeRect(chest.x - 14, chest.y - 13, 28, 23);
-  c.fillStyle = '#fff2a2'; c.beginPath(); c.arc(chest.x, chest.y - 4, 3, 0, Math.PI * 2); c.fill();
+  const supply = chest.kind === 'supply';
+  c.fillStyle = supply ? 'rgba(255,194,55,.25)' : 'rgba(36,49,27,.25)';
+  c.fillRect(chest.x - 15, chest.y - 7, 30, 24);
+  c.fillStyle = supply ? '#b95828' : '#8d522d'; c.fillRect(chest.x - 14, chest.y - 13, 28, 23);
+  c.fillStyle = supply ? '#ffbb35' : '#c88739'; c.fillRect(chest.x - 14, chest.y - 13, 28, 7);
+  c.fillStyle = supply ? '#fff2a0' : '#f5d768'; c.fillRect(chest.x - 3, chest.y - 13, 6, 23); c.fillRect(chest.x - 14, chest.y - 4, 28, 4);
+  c.strokeStyle = supply ? '#ffed89' : '#70401f'; c.lineWidth = supply ? 2.5 : 2; c.strokeRect(chest.x - 14, chest.y - 13, 28, 23);
+  c.fillStyle = supply ? '#fff9d2' : '#fff2a2'; c.beginPath(); c.arc(chest.x, chest.y - 4, supply ? 4 : 3, 0, Math.PI * 2); c.fill();
+  if (supply) {
+    const pulse = (Math.sin(performance.now() * 0.004) + 1) / 2;
+    c.strokeStyle = `rgba(255,221,83,${0.32 + pulse * 0.45})`; c.lineWidth = 1.5;
+    c.beginPath(); c.arc(chest.x, chest.y - 1, 23 + pulse * 5, 0, Math.PI * 2); c.stroke();
+  }
 }
 
 function drawLoot(c: CanvasRenderingContext2D, item: Loot, frame: number): void {
@@ -1137,6 +1145,104 @@ function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void
   c.beginPath(); c.arc(storm.x, storm.y, storm.radius - 5, 0, Math.PI * 2); c.stroke();
 }
 
+function drawDynamicEvent(c: CanvasRenderingContext2D, state: GameState): void {
+  const event = state.dynamicEvent;
+  if (!event) return;
+  const time = state.frame ?? 0;
+  const pulse = (Math.sin(time * 0.12) + 1) / 2;
+  if (event.kind === 'supply_drop') {
+    if (event.phase === 'incoming') {
+      const span = Math.max(1, event.landFrame - event.startFrame);
+      const progress = Math.max(0, Math.min(1, (state.roundFrame - event.startFrame) / span));
+      const px = event.x - (1 - progress) * 520;
+      const py = event.y - (1 - progress) * 300;
+      c.save();
+      c.strokeStyle = 'rgba(255,224,102,.55)'; c.setLineDash([8, 7]); c.lineWidth = 3;
+      c.beginPath(); c.moveTo(px, py); c.lineTo(event.x, event.y); c.stroke(); c.setLineDash([]);
+      c.fillStyle = 'rgba(255,220,112,.13)'; c.beginPath(); c.arc(event.x, event.y, 54 + pulse * 12, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = 'rgba(255,225,113,.8)'; c.lineWidth = 2; c.beginPath(); c.arc(event.x, event.y, 39 + pulse * 5, 0, Math.PI * 2); c.stroke();
+      // Simple parachute + crate, animated along a path that ends at the marked landing location.
+      c.strokeStyle = '#f5f4dd'; c.lineWidth = 2; c.beginPath(); c.moveTo(px - 14, py + 2); c.lineTo(px - 8, py + 23); c.moveTo(px + 14, py + 2); c.lineTo(px + 8, py + 23); c.stroke();
+      c.fillStyle = '#eaf7ff'; c.beginPath(); c.moveTo(px - 20, py + 2); c.quadraticCurveTo(px, py - 31, px + 20, py + 2); c.quadraticCurveTo(px, py - 8, px - 20, py + 2); c.fill();
+      c.strokeStyle = '#8cb8d1'; c.lineWidth = 1.5; c.stroke();
+      c.fillStyle = '#bd5728'; c.fillRect(px - 10, py + 22, 20, 15); c.fillStyle = '#ffd35a'; c.fillRect(px - 2, py + 22, 4, 15); c.strokeStyle = '#ffe18a'; c.strokeRect(px - 10, py + 22, 20, 15);
+      c.restore();
+      return;
+    }
+    c.save(); c.strokeStyle = `rgba(255,214,70,${0.55 + pulse * 0.4})`; c.lineWidth = 3;
+    c.beginPath(); c.arc(event.x, event.y, 64 + pulse * 14, 0, Math.PI * 2); c.stroke(); c.restore();
+    return;
+  }
+  if (event.kind === 'loot_convoy') {
+    const progress = Math.max(0, Math.min(1, (state.roundFrame - event.startFrame) / Math.max(1, event.endFrame - event.startFrame)));
+    const cx = event.x + ((event.endX ?? event.x) - event.x) * progress;
+    const cy = event.y + ((event.endY ?? event.y) - event.y) * progress;
+    c.save();
+    c.strokeStyle = 'rgba(255,214,103,.35)'; c.lineWidth = 15; c.setLineDash([22, 18]);
+    c.beginPath(); c.moveTo(event.x, event.y); c.lineTo(event.endX ?? event.x, event.endY ?? event.y); c.stroke(); c.setLineDash([]);
+    c.fillStyle = `rgba(255,216,92,${0.08 + pulse * 0.08})`; c.beginPath(); c.arc(cx, cy, 86 + pulse * 8, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = `rgba(255,219,99,${0.6 + pulse * 0.3})`; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, 60 + pulse * 5, 0, Math.PI * 2); c.stroke();
+    // Stylized supply truck with three tiny escort silhouettes. The gameplay loot drops are server-authoritative.
+    c.fillStyle = '#273e37'; c.fillRect(cx - 31, cy - 15, 62, 30);
+    c.fillStyle = '#537d5d'; c.fillRect(cx - 20, cy - 10, 28, 20);
+    c.fillStyle = '#94a9a0'; c.fillRect(cx + 9, cy - 11, 17, 22);
+    c.fillStyle = '#f5d66e'; c.fillRect(cx - 18, cy - 8, 24, 5); c.fillRect(cx - 18, cy + 3, 24, 5);
+    for (const wheelX of [cx - 21, cx + 18]) {
+      c.fillStyle = '#111c19'; c.beginPath(); c.arc(wheelX, cy + 15, 5, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(wheelX, cy - 15, 5, 0, Math.PI * 2); c.fill();
+    }
+    for (const escort of [{ x: -43, y: -23 }, { x: -44, y: 23 }, { x: 42, y: 0 }]) {
+      c.fillStyle = '#c7dac7'; c.beginPath(); c.arc(cx + escort.x, cy + escort.y, 4, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#c7dac7'; c.lineWidth = 2; c.beginPath(); c.moveTo(cx + escort.x, cy + escort.y + 4); c.lineTo(cx + escort.x, cy + escort.y + 12); c.stroke();
+    }
+    c.restore(); return;
+  }
+  if (event.kind === 'loot_surge') {
+    c.save(); c.fillStyle = `rgba(102,235,158,${0.07 + pulse * 0.05})`;
+    c.beginPath(); c.arc(event.x, event.y, event.radius, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = `rgba(125,255,183,${0.55 + pulse * 0.35})`; c.lineWidth = 4;
+    c.beginPath(); c.arc(event.x, event.y, event.radius - 3 + pulse * 7, 0, Math.PI * 2); c.stroke();
+    c.strokeStyle = 'rgba(213,255,219,.55)'; c.lineWidth = 1.5; c.beginPath(); c.arc(event.x, event.y, event.radius * 0.78, 0, Math.PI * 2); c.stroke();
+    c.restore(); return;
+  }
+  c.save();
+  const snow = event.kind === 'snowfall';
+  c.fillStyle = snow ? 'rgba(216,240,255,.12)' : 'rgba(209,166,90,.15)';
+  c.beginPath(); c.arc(event.x, event.y, event.radius, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = snow ? `rgba(220,244,255,${0.45 + pulse * 0.25})` : `rgba(237,191,106,${0.45 + pulse * 0.25})`;
+  c.lineWidth = 3; c.setLineDash([10, 9]); c.beginPath(); c.arc(event.x, event.y, event.radius - 5, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+  for (let i = 0; i < 46; i += 1) {
+    const seed = i * 2.399963229728653;
+    const radial = (0.2 + ((i * 37) % 79) / 100) * event.radius;
+    const drift = time * (snow ? 0.9 : 1.8);
+    const px = event.x + Math.cos(seed + drift * 0.009) * radial;
+    const py = event.y + Math.sin(seed * 1.7 + drift * 0.012) * radial;
+    c.strokeStyle = snow ? 'rgba(236,249,255,.65)' : 'rgba(244,208,141,.52)'; c.lineWidth = snow ? 2.2 : 1.5;
+    c.beginPath(); c.moveTo(px, py); c.lineTo(px + (snow ? 2 : -8), py + (snow ? 2 : 3)); c.stroke();
+  }
+  c.restore();
+}
+
+function drawDynamicEventHud(c: CanvasRenderingContext2D, state: GameState, width: number): void {
+  const event = state.dynamicEvent;
+  if (!event || state.phase !== 'playing') return;
+  let label = '';
+  if (event.kind === 'supply_drop') {
+    if (event.phase === 'incoming') label = `SUPPLY DROP IN ${Math.max(0, Math.ceil((event.landFrame - state.roundFrame) / 20))}s`;
+    else if (event.chestId && !state.chests.some((chest) => chest.id === event.chestId)) label = 'SUPPLY DROP CLAIMED';
+    else label = 'SUPPLY DROP LANDED • OPEN THE GOLDEN CHEST';
+  } else if (event.kind === 'loot_surge') label = `LOOT SURGE • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  else if (event.kind === 'loot_convoy') label = `LOOT CONVOY • SUPPLIES ON ROUTE • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  else if (event.kind === 'sandstorm') label = `SANDSTORM • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  else label = `SNOW SQUALL • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  const cardW = Math.min(340, width - 24); const x = (width - cardW) / 2; const y = 42;
+  c.save(); c.fillStyle = 'rgba(14,28,21,.90)'; roundRect(c, x, y, cardW, 26, 7); c.fill();
+  c.strokeStyle = event.kind === 'loot_surge' ? 'rgba(122,255,177,.8)' : event.kind === 'snowfall' ? 'rgba(199,234,255,.8)' : event.kind === 'sandstorm' ? 'rgba(232,194,124,.8)' : 'rgba(255,218,97,.8)';
+  c.lineWidth = 1.5; roundRect(c, x, y, cardW, 26, 7); c.stroke();
+  c.fillStyle = '#f5f5e8'; c.font = '800 10px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(label, width / 2, y + 13, cardW - 16);
+  c.restore();
+}
+
 const minimapLegend = [
   { kind: 'chest', label: 'Chest', color: '#ffe16b' },
   { kind: 'building', label: 'Buildings', color: '#d68d55' },
@@ -1220,6 +1326,18 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
     const my = y + (item.y / WORLD_H) * mh;
     c.fillStyle = lootColors[item.type] ?? '#fff0a3';
     c.beginPath(); c.arc(mx, my, 1.35, 0, Math.PI * 2); c.fill();
+  }
+
+  if (state.dynamicEvent) {
+    const event = state.dynamicEvent;
+    const eventProgress = event.kind === 'loot_convoy' ? Math.max(0, Math.min(1, (state.roundFrame - event.startFrame) / Math.max(1, event.endFrame - event.startFrame))) : 0;
+    const eventX = event.x + ((event.endX ?? event.x) - event.x) * eventProgress;
+    const eventY = event.y + ((event.endY ?? event.y) - event.y) * eventProgress;
+    const ex = x + (eventX / WORLD_W) * mw;
+    const ey = y + (eventY / WORLD_H) * mh;
+    c.strokeStyle = event.kind === 'loot_surge' ? '#7dffb0' : event.kind === 'snowfall' ? '#c8edff' : event.kind === 'sandstorm' ? '#f0c47a' : '#ffdf66';
+    c.lineWidth = 1.5; c.beginPath(); c.arc(ex, ey, event.kind === 'sandstorm' || event.kind === 'snowfall' ? event.radius / WORLD_W * mw : 3.5, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(ex, ey, 2.2, 0, Math.PI * 2); c.fill();
   }
 
   c.strokeStyle = 'rgba(245,247,225,.72)'; c.lineWidth = 1.5; c.strokeRect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H);
@@ -1415,6 +1533,7 @@ function draw(state: GameState, playerId: string): void {
   ctx!.scale(zoom, zoom);
   drawGround(ctx!, state, camX, camY, width, height, zoom);
   drawStorm(ctx!, state.storm);
+  drawDynamicEvent(ctx!, state);
   for (const obstacle of state.obstacles ?? []) { drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle); }
   for (const piece of state.debris ?? []) drawDebris(ctx!, piece);
   for (const chest of state.chests ?? []) drawChest(ctx!, chest);
@@ -1431,6 +1550,7 @@ function draw(state: GameState, playerId: string): void {
 
   drawMinimap(ctx!, state, playerId, width);
   drawTelemetry(ctx!, width);
+  drawDynamicEventHud(ctx!, state, width);
   if (state.phase === 'playing') {
     if (player && !player.eliminated) drawHud(ctx!, state, player, width, height);
     if (player && !player.eliminated && player.deadFrames === 0) {
