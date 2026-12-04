@@ -5,6 +5,9 @@ const WORLD_H = 4500;
 const PLAYER_R = 13;
 const LAND_MARGIN = 260; // the outer coastline is ocean; players stay safely on land.
 const BUILD_SIZE = 48;
+const WALL_WOOD_COST = 10;
+const WALL_MAX_HP = 150;
+const MAX_BUILD_DISTANCE = 420;
 const TWO_PI = Math.PI * 2;
 const VICTORY_FRAMES = 200; // 10-second winner HUD and countdown before the next round
 const STORM_START_FRAME = 600; // 30 seconds into each round
@@ -49,11 +52,11 @@ type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy:
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type Player = {
   id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
-  moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean; drop: boolean;
+  moveX: number; moveY: number; fire: boolean; build: boolean; buildConfirm: boolean; cursorX: number; cursorY: number; pickup: boolean; reloadRequest: boolean; drop: boolean;
   slot1: boolean; slot2: boolean; slot3: boolean; jump: boolean; prevJump: boolean;
   inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX: number; flightOffsetY: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
-  prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
+  prevBuild: boolean; prevBuildConfirm: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   cooldown: number; reloadFrames: number; reloading: boolean;
@@ -554,6 +557,9 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     moveY: 0,
     fire: false,
     build: false,
+    buildConfirm: false,
+    cursorX: WORLD_W / 2,
+    cursorY: WORLD_H / 2,
     pickup: false,
     reloadRequest: false,
     drop: false,
@@ -572,6 +578,7 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     magnetFrames: 0,
     coins: 0,
     prevBuild: false,
+    prevBuildConfirm: false,
     prevPickup: false,
     prevReload: false,
     prevDrop: false,
@@ -783,9 +790,9 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.y = spawn.y;
     player.aim = 0;
     player.moveX = 0; player.moveY = 0;
-    player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
+    player.fire = false; player.build = false; player.buildConfirm = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
     player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false; player.prevJump = false;
-    player.prevBuild = false; player.prevPickup = false; player.prevReload = false; player.prevDrop = false;
+    player.prevBuild = false; player.prevBuildConfirm = false; player.prevPickup = false; player.prevReload = false; player.prevDrop = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
     player.health = 100; player.shield = 0; player.deadFrames = 0; player.eliminated = false;
     // Per-round combat statistics reset; cumulative wins are intentionally retained.
@@ -1002,37 +1009,54 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   }
 }
 
-function placeWall(state: FortmoddState, player: Player): void {
-  const cost = 10;
-  if (player.wood < cost || state.walls.length >= 220) return;
-  const targetX = player.x + Math.cos(player.aim) * 64;
-  const targetY = player.y + Math.sin(player.aim) * 64;
-  const x = Math.floor(targetX / BUILD_SIZE) * BUILD_SIZE;
-  const y = Math.floor(targetY / BUILD_SIZE) * BUILD_SIZE;
-  const wallRect = { x, y, w: BUILD_SIZE, h: BUILD_SIZE };
-  if (x < LAND_MARGIN + 8 || y < LAND_MARGIN + 8 || x + BUILD_SIZE > WORLD_W - LAND_MARGIN - 8 || y + BUILD_SIZE > WORLD_H - LAND_MARGIN - 8) return;
-  if (circleTouchesRect(player.x, player.y, PLAYER_R + 3, wallRect)) return;
+function tileRectAtCursor(player: Player): Rect {
+  const x = Math.floor(clamp(player.cursorX, 0, WORLD_W - 1) / BUILD_SIZE) * BUILD_SIZE;
+  const y = Math.floor(clamp(player.cursorY, 0, WORLD_H - 1) / BUILD_SIZE) * BUILD_SIZE;
+  return { x, y, w: BUILD_SIZE, h: BUILD_SIZE };
+}
+
+function wallIndexAtTile(state: FortmoddState, rect: Rect): number {
+  return state.walls.findIndex((wall) => wall.x === rect.x && wall.y === rect.y && wall.w === rect.w && wall.h === rect.h);
+}
+
+function canPlaceWallAt(state: FortmoddState, player: Player, wallRect: Rect): boolean {
+  const centerX = wallRect.x + wallRect.w / 2;
+  const centerY = wallRect.y + wallRect.h / 2;
+  if (distanceSquared(player.x, player.y, centerX, centerY) > MAX_BUILD_DISTANCE * MAX_BUILD_DISTANCE) return false;
+  if (player.wood < WALL_WOOD_COST || state.walls.length >= 220) return false;
+  if (wallRect.x < LAND_MARGIN + 8 || wallRect.y < LAND_MARGIN + 8 || wallRect.x + wallRect.w > WORLD_W - LAND_MARGIN - 8 || wallRect.y + wallRect.h > WORLD_H - LAND_MARGIN - 8) return false;
+  if (circleTouchesRect(player.x, player.y, PLAYER_R + 3, wallRect)) return false;
 
   for (const obstacle of state.obstacles) {
-    if (obstacle.kind === 'tree' || obstacle.kind === 'rock') {
+    if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
       const radius = obstacle.r ?? 12;
-      if (circleTouchesRect(obstacle.x, obstacle.y, radius, wallRect)) return;
+      if (circleTouchesRect(obstacle.x, obstacle.y, radius, wallRect)) return false;
     } else {
       const rect = { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 };
-      if (wallRect.x < rect.x + rect.w && wallRect.x + wallRect.w > rect.x && wallRect.y < rect.y + rect.h && wallRect.y + wallRect.h > rect.y) return;
+      if (overlapsRect(wallRect, rect)) return false;
     }
   }
-  for (const wall of state.walls) {
-    if (wallRect.x < wall.x + wall.w && wallRect.x + wallRect.w > wall.x && wallRect.y < wall.y + wall.h && wallRect.y + wallRect.h > wall.y) return;
+  if (state.walls.some((wall) => overlapsRect(wallRect, wall))) return false;
+  for (const other of Object.values(state.players)) {
+    if (other.eliminated || other.deadFrames > 0 || other.health <= 0) continue;
+    if (circleTouchesRect(other.x, other.y, PLAYER_R + 2, wallRect)) return false;
   }
-  for (const id of Object.keys(state.players).sort()) {
-    const other = state.players[id];
-    if (other.deadFrames > 0) continue;
-    if (circleTouchesRect(other.x, other.y, PLAYER_R + 2, wallRect)) return;
-  }
+  return true;
+}
 
-  state.walls.push({ id: makeId(state, 'wall'), x, y, w: BUILD_SIZE, h: BUILD_SIZE, hp: 150 });
-  player.wood -= cost;
+function placeOrRecoverWallAtCursor(state: FortmoddState, player: Player): void {
+  if (player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting) return;
+  const wallRect = tileRectAtCursor(player);
+  const existingIndex = wallIndexAtTile(state, wallRect);
+  // Clicking a wooden tile recovers its complete wood cost, even if the wall is damaged.
+  if (existingIndex >= 0) {
+    state.walls.splice(existingIndex, 1);
+    player.wood = Math.min(500, player.wood + WALL_WOOD_COST);
+    return;
+  }
+  if (!canPlaceWallAt(state, player, wallRect)) return;
+  state.walls.push({ id: makeId(state, 'wall'), x: wallRect.x, y: wallRect.y, w: BUILD_SIZE, h: BUILD_SIZE, hp: WALL_MAX_HP });
+  player.wood -= WALL_WOOD_COST;
 }
 
 function beginReload(player: Player): void {
@@ -1111,6 +1135,8 @@ function finishRound(state: FortmoddState, ctx: any): void {
     player.moveY = 0;
     player.fire = false;
     player.build = false;
+    player.buildConfirm = false;
+    player.prevBuildConfirm = false;
     player.pickup = false;
     player.reloadRequest = false;
     player.jump = false;
@@ -1207,7 +1233,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '16',
+  version: '18',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -1215,7 +1241,8 @@ export default defineSim({
   input: {
     move: ['i8', 'i8'],
     aim: 'u16',
-    buttons: { flags: ['fire', 'build', 'pickup', 'reload', 'drop', 'slot1', 'slot2', 'slot3', 'jump'] },
+    cursor: ['u16', 'u16'],
+    buttons: { flags: ['fire', 'build', 'buildConfirm', 'pickup', 'reload', 'drop', 'slot1', 'slot2', 'slot3', 'jump'] },
   },
 
   init(ctx): FortmoddState {
@@ -1265,8 +1292,11 @@ export default defineSim({
     player.moveX = input.move[0] / 127;
     player.moveY = input.move[1] / 127;
     player.aim = (input.aim / 65535) * TWO_PI;
+    player.cursorX = (input.cursor[0] / 65535) * WORLD_W;
+    player.cursorY = (input.cursor[1] / 65535) * WORLD_H;
     player.fire = input.buttons.fire;
     player.build = input.buttons.build;
+    player.buildConfirm = input.buttons.buildConfirm;
     player.pickup = input.buttons.pickup;
     player.reloadRequest = input.buttons.reload;
     player.drop = input.buttons.drop;
@@ -1351,8 +1381,9 @@ export default defineSim({
       const player = state.players[id];
       if (player.eliminated) {
         player.moveX = 0; player.moveY = 0;
-        player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
+        player.fire = false; player.build = false; player.buildConfirm = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
         player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false;
+        player.prevBuildConfirm = false;
         continue;
       }
       if (player.deadFrames > 0) {
@@ -1375,6 +1406,7 @@ export default defineSim({
           // colorIndex deliberately persists through death/respawn within a round.
         }
         player.prevBuild = player.build;
+        player.prevBuildConfirm = player.buildConfirm;
         player.prevPickup = player.pickup;
         player.prevReload = player.reloadRequest;
         player.prevDrop = player.drop;
@@ -1398,7 +1430,7 @@ export default defineSim({
         if (jumpPressed || !state.plane.active) {
           beginParachuteDrop(state, player);
         } else {
-          player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest; player.prevDrop = player.drop;
+          player.prevBuild = player.build; player.prevBuildConfirm = player.buildConfirm; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest; player.prevDrop = player.drop;
           player.prevSlot1 = player.slot1; player.prevSlot2 = player.slot2; player.prevSlot3 = player.slot3; player.prevJump = player.jump;
           continue;
         }
@@ -1418,7 +1450,7 @@ export default defineSim({
           player.x = landing.x; player.y = landing.y;
           player.parachuting = false;
         }
-        player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest; player.prevDrop = player.drop;
+        player.prevBuild = player.build; player.prevBuildConfirm = player.buildConfirm; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest; player.prevDrop = player.drop;
         player.prevSlot1 = player.slot1; player.prevSlot2 = player.slot2; player.prevSlot3 = player.slot3; player.prevJump = player.jump;
         continue;
       }
@@ -1455,7 +1487,7 @@ export default defineSim({
       if (player.slot3 && player.activeSlot !== 2) {
         player.activeSlot = 2; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
-      if (player.build && !player.prevBuild) placeWall(state, player);
+      if (player.build && player.buildConfirm && !player.prevBuildConfirm) placeOrRecoverWallAtCursor(state, player);
       if (player.reloadRequest && !player.prevReload) beginReload(player);
       if (player.fire) shoot(state, player, ctx);
 
@@ -1466,6 +1498,7 @@ export default defineSim({
       }
 
       player.prevBuild = player.build;
+      player.prevBuildConfirm = player.buildConfirm;
       player.prevPickup = player.pickup;
       player.prevReload = player.reloadRequest;
       player.prevDrop = player.drop;

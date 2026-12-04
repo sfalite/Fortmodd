@@ -167,3 +167,12 @@ This release includes additional virtual weapon classes, projectile blast effect
 - The winner HUD now remains visible for ten seconds and shows a leaderboard with round kills, damage dealt, and cumulative wins. Wins persist across rounds in the room; kills and damage dealt reset at the start of a new round.
 - After the ten-second winner countdown, the next round starts directly, avoiding an additional duplicated ten-second waiting screen.
 - No Rapier 2D dependency was added and the existing audio assets and relative paths remain unchanged.
+
+
+## v18 — Build preview, wall health, and minigun audio
+
+- Press Q to toggle build mode; a transparent blue tile follows the cursor when placement is valid and red when blocked.
+- Click an open tile to place a wooden wall for 10 wood, or click an existing wooden wall to recover 10 wood.
+- Wooden walls show a health bar and numeric HP below the tile.
+- Added the supplied `fire_minigun.mp3` sample as the minigun firing sound with throttling suitable for sustained fire.
+- The build cursor is sent to the authoritative simulation as normalized 16-bit world coordinates.
