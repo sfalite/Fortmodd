@@ -1,9 +1,9 @@
-# Fortmodd v22 — Smooth Multiplayer & Viewport Culling
+# Fortmodd v23 — Stable Multiplayer & Viewport Culling
 
 - Kept `predict: 'world'` unchanged.
-- Added buffered snapshot interpolation for remote players and capped short extrapolation to reduce visible jumps.
-- Moved world rendering to `requestAnimationFrame` while leaving audio/event processing on incoming game frames.
-- Added viewport culling for obstacles, loot, chests, walls, bullets, explosions, debris, players, biomes and roads. The minimap still intentionally displays the whole map.
+- Removed the extra client-side snapshot interpolation/extrapolation layer that caused remote players and airplane riders to sway, drift, or visually reverse during state reconciliation.
+- The renderer now draws the current SDK-predicted state directly; audio and event processing still run on incoming game frames, while visual drawing continues with `requestAnimationFrame`.
+- Preserved viewport culling for obstacles, loot, chests, walls, bullets, explosions, debris, players, biomes and roads. The minimap still intentionally displays the whole map.
 
 # Fortmodd
 
