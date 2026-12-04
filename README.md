@@ -45,6 +45,8 @@ Fortmodd/
     fire_pistol.mp3
     fire_rifle.mp3
     fire_shotgun.mp3
+    reload.mp3
+    man_scream1.mp3
 ```
 
 ## Run with the modd.io SDK
@@ -109,3 +111,13 @@ This release keeps the existing weapon roster and focuses new gameplay on the ex
 - Added the three supplied local audio assets under the project-root `assets/` folder: `fire_pistol.mp3`, `fire_rifle.mp3`, and `fire_shotgun.mp3`.
 - Pistol and heavy pistol use `fire_pistol`; assault rifle, SMG, sniper rifle, and burst rifle use `fire_rifle`; shotgun uses `fire_shotgun`. A small audio voice pool supports repeated shots without tying audio playback to remote players.
 - No Rapier 2D dependency was added.
+
+
+## Update v0.10 — spatial audio and floor-weapon inventory
+
+- Reload sound plays when any living player or bot starts reloading. Shot audio is detected for human players and bots, using the supplied pistol, rifle, and shotgun recordings by weapon family.
+- The death sound is emitted from the eliminated character's world position, with distance attenuation and left/right panning relative to the local player or current spectator target.
+- Opening a chest now spawns its reward on the ground. Press E again to collect the drop; weapon drops preserve their remaining ammo and reserve.
+- Weapons can only be collected when an inventory slot is empty. A full three-slot inventory cannot silently replace a weapon.
+- Press G to drop the active weapon; the selected slot becomes empty. Eliminated players also drop their carried weapons. Bots pulse interactions so they can open chests and collect ground drops, and can discard a fully exhausted active weapon if all slots are occupied.
+- No Rapier 2D dependency was added. Web Audio spatialisation falls back to normal HTML audio if the browser does not support the spatial nodes.

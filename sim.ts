@@ -32,16 +32,16 @@ const WEAPON_TYPES = Object.keys(WEAPONS) as WeaponType[];
 type WeaponStack = { type: WeaponType; ammo: number; reserve: number };
 type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
-type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'medkit' | 'wood' | 'ammo' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number };
+type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'medkit' | 'wood' | 'ammo' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type Player = {
   id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
-  moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean;
+  moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean; drop: boolean;
   slot1: boolean; slot2: boolean; slot3: boolean; jump: boolean; prevJump: boolean;
   inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX: number; flightOffsetY: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
-  prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
+  prevBuild: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; colorIndex: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   cooldown: number; reloadFrames: number; reloading: boolean;
@@ -298,6 +298,7 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     build: false,
     pickup: false,
     reloadRequest: false,
+    drop: false,
     slot1: false,
     slot2: false,
     slot3: false,
@@ -315,6 +316,7 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     prevBuild: false,
     prevPickup: false,
     prevReload: false,
+    prevDrop: false,
     prevSlot1: false,
     prevSlot2: false,
     prevSlot3: false,
@@ -370,6 +372,7 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
       bot.pickup = false;
       bot.build = false;
       bot.reloadRequest = false;
+      bot.drop = false;
       bot.jump = false;
       continue;
     }
@@ -381,11 +384,19 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
       bot.pickup = false;
       bot.build = false;
       bot.reloadRequest = false;
+      bot.drop = false;
       const botIndex = Math.max(0, BOT_DEFINITIONS.findIndex((entry) => entry.id === bot.id));
       bot.jump = !state.plane.active || state.plane.frame >= 32 + botIndex * 36;
       continue;
     }
     bot.jump = false;
+    bot.drop = false;
+
+    // Bots free an exhausted active slot when their inventory is full, then can collect a replacement.
+    if (bot.weapons.every((item) => item !== null)) {
+      const held = activeWeapon(bot);
+      if (held && held.ammo <= 0 && held.reserve <= 0) dropActiveWeapon(state, bot, ctx.frame + 100);
+    }
 
     let targetPlayer: Player | null = null;
     let targetDistance = Number.POSITIVE_INFINITY;
@@ -454,6 +465,7 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
       }
     }
     for (const item of state.loot) {
+      if (!canCollectLoot(bot, item, ctx.frame)) continue;
       const d = distanceSquared(bot.x, bot.y, item.x, item.y);
       if (d < nearestDistance) {
         nearestDistance = d;
@@ -469,8 +481,8 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
     bot.aim = Math.atan2(dy, dx);
     const interactDistance = targetKind === 'chest' ? 62 : targetKind === 'loot' ? 62 : 0;
     if (targetKind !== 'center' && distance <= interactDistance) {
-      // No bot-side interaction cooldown: interact as soon as an item/chest is in range.
-      bot.pickup = true;
+      // Alternate true/false so each interaction is a fresh tap, including repeated chest/loot actions.
+      bot.pickup = (ctx.frame + index) % 2 === 0;
       bot.moveX = 0;
       bot.moveY = 0;
     } else {
@@ -508,9 +520,9 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.y = spawn.y;
     player.aim = 0;
     player.moveX = 0; player.moveY = 0;
-    player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false;
+    player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
     player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false; player.prevJump = false;
-    player.prevBuild = false; player.prevPickup = false; player.prevReload = false;
+    player.prevBuild = false; player.prevPickup = false; player.prevReload = false; player.prevDrop = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
     player.health = 100; player.shield = 0; player.deadFrames = 0; player.eliminated = false;
     player.kills = 0; player.deaths = 0; player.wood = 50; player.coins = 0;
@@ -545,24 +557,18 @@ function startingWeaponAmmo(type: WeaponType): { ammo: number; reserve: number }
 
 function equipLoot(player: Player, loot: Loot): boolean {
   if (isWeaponType(loot.type)) {
-    const type = loot.type;
-    const existingIndex = player.weapons.findIndex((weapon) => weapon?.type === type);
-    if (existingIndex >= 0) {
-      const existing = player.weapons[existingIndex];
-      if (existing) existing.reserve += Math.max(WEAPONS[type].magazine, 12);
-      player.activeSlot = existingIndex;
-      player.reloading = false;
-      player.reloadFrames = 0;
-      player.cooldown = 0;
-      return true;
-    }
-    let slot = player.weapons.findIndex((weapon, index) => index > 0 && weapon === null);
-    if (slot < 0) slot = player.activeSlot;
-    const ammo = startingWeaponAmmo(type);
-    player.weapons[slot] = { type, ammo: ammo.ammo, reserve: ammo.reserve };
+    // Weapons only enter an actually empty slot. Never replace a full inventory silently.
+    const slot = player.weapons.findIndex((weapon) => weapon === null);
+    if (slot < 0) return false;
+    const defaults = startingWeaponAmmo(loot.type);
+    player.weapons[slot] = {
+      type: loot.type,
+      ammo: Math.max(0, loot.ammo ?? defaults.ammo),
+      reserve: Math.max(0, loot.reserve ?? defaults.reserve),
+    };
     player.activeSlot = slot;
-    player.reloadFrames = 0;
     player.reloading = false;
+    player.reloadFrames = 0;
     player.cooldown = 0;
     return true;
   }
@@ -578,6 +584,7 @@ function equipLoot(player: Player, loot: Loot): boolean {
     return true;
   }
   if (loot.type === 'wood') {
+    if (player.wood >= 500) return false;
     player.wood = Math.min(500, player.wood + loot.amount);
     return true;
   }
@@ -604,6 +611,67 @@ function equipLoot(player: Player, loot: Loot): boolean {
     return true;
   }
   return false;
+}
+
+function canCollectLoot(player: Player, loot: Loot, frame: number): boolean {
+  if (loot.ignoredBotId === player.id && (loot.ignoredUntilFrame ?? 0) > frame) return false;
+  if (isWeaponType(loot.type)) return player.weapons.some((weapon) => weapon === null);
+  if (loot.type === 'shield') return player.shield < 100;
+  if (loot.type === 'medkit') return player.health < 100;
+  if (loot.type === 'wood') return player.wood < 500;
+  if (loot.type === 'ammo') return activeWeapon(player) !== null;
+  return loot.type === 'speed_boost' || loot.type === 'storm_guard' || loot.type === 'coin' || loot.type === 'magnet';
+}
+
+function spawnWeaponLoot(state: FortmoddState, x: number, y: number, weapon: WeaponStack, ignoredBotId?: string, ignoredUntilFrame?: number): void {
+  state.loot.push({
+    id: makeId(state, 'loot'),
+    x, y,
+    type: weapon.type,
+    amount: 1,
+    ammo: weapon.ammo,
+    reserve: weapon.reserve,
+    ignoredBotId,
+    ignoredUntilFrame,
+  });
+}
+
+function dropActiveWeapon(state: FortmoddState, player: Player, ignoreBotUntilFrame?: number): boolean {
+  const slot = Math.max(0, Math.min(player.weapons.length - 1, player.activeSlot));
+  const weapon = player.weapons[slot];
+  if (!weapon) return false;
+  const x = clamp(player.x + Math.cos(player.aim) * 28, 20, WORLD_W - 20);
+  const y = clamp(player.y + Math.sin(player.aim) * 28, 20, WORLD_H - 20);
+  spawnWeaponLoot(state, x, y, weapon, ignoreBotUntilFrame === undefined ? undefined : player.id, ignoreBotUntilFrame);
+  player.weapons[slot] = null;
+  player.reloading = false;
+  player.reloadFrames = 0;
+  player.cooldown = 0;
+  const nextSlot = player.weapons.findIndex((item) => item !== null);
+  if (nextSlot >= 0) player.activeSlot = nextSlot;
+  return true;
+}
+
+function dropAllWeapons(state: FortmoddState, player: Player): void {
+  const weaponCount = player.weapons.filter((item): item is WeaponStack => item !== null).length;
+  if (weaponCount === 0) return;
+  let droppedIndex = 0;
+  for (let slot = 0; slot < player.weapons.length; slot += 1) {
+    const weapon = player.weapons[slot];
+    if (!weapon) continue;
+    const angle = player.aim + ((droppedIndex / weaponCount) * TWO_PI);
+    spawnWeaponLoot(
+      state,
+      clamp(player.x + Math.cos(angle) * (26 + droppedIndex * 4), 20, WORLD_W - 20),
+      clamp(player.y + Math.sin(angle) * (26 + droppedIndex * 4), 20, WORLD_H - 20),
+      weapon,
+    );
+    player.weapons[slot] = null;
+    droppedIndex += 1;
+  }
+  player.reloading = false;
+  player.reloadFrames = 0;
+  player.cooldown = 0;
 }
 
 function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
@@ -637,9 +705,17 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
     const choices: Array<Loot['type']> = ['rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol', 'shield', 'medkit', 'wood', 'ammo', 'speed_boost', 'storm_guard', 'coin', 'magnet'];
     const type = choices[Math.floor(ctx.rng() * choices.length)];
     const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : type === 'coin' ? 3 + Math.floor(ctx.rng() * 8) : 1;
-    const item: Loot = { id: makeId(state, 'loot'), x: chest.x + (ctx.rng() - 0.5) * 16, y: chest.y + (ctx.rng() - 0.5) * 16, type, amount };
-    // Grant the chest reward on this exact interaction tick; only unusable consumables stay on the ground.
-    if (!equipLoot(player, item)) state.loot.push(item);
+    const weaponAmmo = isWeaponType(type) ? startingWeaponAmmo(type) : undefined;
+    const item: Loot = {
+      id: makeId(state, 'loot'),
+      x: chest.x + (ctx.rng() - 0.5) * 16,
+      y: chest.y + (ctx.rng() - 0.5) * 16,
+      type,
+      amount,
+      ...(weaponAmmo ?? {}),
+    };
+    // Every chest reward appears on the floor. Players and bots need a separate interaction to collect it.
+    state.loot.push(item);
     return;
   }
 
@@ -720,10 +796,12 @@ function damagePlayer(state: FortmoddState, target: Player, amount: number, atta
   target.build = false;
   target.pickup = false;
   target.reloadRequest = false;
+  target.drop = false;
   target.inPlane = false;
   target.parachuting = false;
   target.parachuteFrames = 0;
   target.deaths += 1;
+  dropAllWeapons(state, target);
   if (attackerId && attackerId !== target.id) {
     const attacker = state.players[attackerId];
     if (attacker && !attacker.eliminated) attacker.kills += 1;
@@ -816,7 +894,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '9',
+  version: '10',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -824,7 +902,7 @@ export default defineSim({
   input: {
     move: ['i8', 'i8'],
     aim: 'u16',
-    buttons: { flags: ['fire', 'build', 'pickup', 'reload', 'slot1', 'slot2', 'slot3', 'jump'] },
+    buttons: { flags: ['fire', 'build', 'pickup', 'reload', 'drop', 'slot1', 'slot2', 'slot3', 'jump'] },
   },
 
   init(ctx): FortmoddState {
@@ -874,6 +952,7 @@ export default defineSim({
     player.build = input.buttons.build;
     player.pickup = input.buttons.pickup;
     player.reloadRequest = input.buttons.reload;
+    player.drop = input.buttons.drop;
     player.slot1 = input.buttons.slot1;
     player.slot2 = input.buttons.slot2;
     player.slot3 = input.buttons.slot3;
@@ -952,7 +1031,7 @@ export default defineSim({
       const player = state.players[id];
       if (player.eliminated) {
         player.moveX = 0; player.moveY = 0;
-        player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false;
+        player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
         player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false;
         continue;
       }
@@ -978,6 +1057,7 @@ export default defineSim({
         player.prevBuild = player.build;
         player.prevPickup = player.pickup;
         player.prevReload = player.reloadRequest;
+        player.prevDrop = player.drop;
         player.prevSlot1 = player.slot1;
         player.prevSlot2 = player.slot2;
         player.prevSlot3 = player.slot3;
@@ -998,7 +1078,7 @@ export default defineSim({
         if (jumpPressed || !state.plane.active) {
           beginParachuteDrop(state, player);
         } else {
-          player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest;
+          player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest; player.prevDrop = player.drop;
           player.prevSlot1 = player.slot1; player.prevSlot2 = player.slot2; player.prevSlot3 = player.slot3; player.prevJump = player.jump;
           continue;
         }
@@ -1018,7 +1098,7 @@ export default defineSim({
           player.x = landing.x; player.y = landing.y;
           player.parachuting = false;
         }
-        player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest;
+        player.prevBuild = player.build; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest; player.prevDrop = player.drop;
         player.prevSlot1 = player.slot1; player.prevSlot2 = player.slot2; player.prevSlot3 = player.slot3; player.prevJump = player.jump;
         continue;
       }
@@ -1030,7 +1110,8 @@ export default defineSim({
       }
 
       // Interactions are processed before movement, so a pressed key works instantly while in range.
-      if (player.pickup) tryPickup(state, player, ctx);
+      if (player.pickup && !player.prevPickup) tryPickup(state, player, ctx);
+      if (player.drop && !player.prevDrop) dropActiveWeapon(state, player);
 
       const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
       if (moveLength > 0.01) {
@@ -1067,6 +1148,7 @@ export default defineSim({
       player.prevBuild = player.build;
       player.prevPickup = player.pickup;
       player.prevReload = player.reloadRequest;
+      player.prevDrop = player.drop;
       player.prevSlot1 = player.slot1;
       player.prevSlot2 = player.slot2;
       player.prevSlot3 = player.slot3;
