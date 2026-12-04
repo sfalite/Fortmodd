@@ -1,3 +1,10 @@
+# Fortmodd v22 — Smooth Multiplayer & Viewport Culling
+
+- Kept `predict: 'world'` unchanged.
+- Added buffered snapshot interpolation for remote players and capped short extrapolation to reduce visible jumps.
+- Moved world rendering to `requestAnimationFrame` while leaving audio/event processing on incoming game frames.
+- Added viewport culling for obstacles, loot, chests, walls, bullets, explosions, debris, players, biomes and roads. The minimap still intentionally displays the whole map.
+
 # Fortmodd
 
 **Build v0.17 — solid-object chest visibility, fully randomized biomes, and per-round combat stats.**
