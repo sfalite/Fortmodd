@@ -44,8 +44,9 @@ type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number;
 type BuildingSize = 'small' | 'medium' | 'large' | 'giant';
 type BuildingStyle = 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker';
 type Rect = { x: number; y: number; w: number; h: number };
-type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: BuildingSize; buildingStyle?: BuildingStyle };
+type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: BuildingSize; buildingStyle?: BuildingStyle; hp?: number; maxHp?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
+type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
 type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
@@ -73,6 +74,7 @@ type FortmoddState = {
   chests: Chest[];
   bullets: Bullet[];
   explosions: Explosion[];
+  debris: Debris[];
   storm: { x: number; y: number; radius: number };
   plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   nextEntityId: number;
@@ -94,6 +96,42 @@ function distanceSquared(x1: number, y1: number, x2: number, y2: number): number
   const dx = x1 - x2;
   const dy = y1 - y2;
   return dx * dx + dy * dy;
+}
+
+
+function obstacleMaxHp(obstacle: Pick<Obstacle, 'kind' | 'buildingSize' | 'buildingStyle'>): number {
+  switch (obstacle.kind) {
+    case 'building': {
+      const sizeHp = obstacle.buildingSize === 'giant' ? 900
+        : obstacle.buildingSize === 'large' ? 650
+        : obstacle.buildingSize === 'medium' ? 420 : 260;
+      const styleMultiplier = obstacle.buildingStyle === 'bunker' ? 1.35
+        : obstacle.buildingStyle === 'warehouse' || obstacle.buildingStyle === 'hangar' ? 1.15
+        : obstacle.buildingStyle === 'mansion' ? 1.05 : 1;
+      return Math.round(sizeHp * styleMultiplier);
+    }
+    case 'house': return 260;
+    case 'warehouse': return 460;
+    case 'tower': return 520;
+    case 'ruins': return 300;
+    case 'farm': return 240;
+    case 'crate': return 90;
+    case 'tree': return 125;
+    case 'rock': return 160;
+    case 'cactus': return 75;
+    case 'bush':
+    case 'lake':
+    default: return 0;
+  }
+}
+
+function pushObstacle(obstacles: Obstacle[], obstacle: Obstacle): void {
+  const maxHp = obstacleMaxHp(obstacle);
+  if (maxHp > 0) {
+    obstacle.maxHp = maxHp;
+    obstacle.hp = maxHp;
+  }
+  obstacles.push(obstacle);
 }
 
 function circleTouchesRect(x: number, y: number, radius: number, rect: { x: number; y: number; w: number; h: number }): boolean {
@@ -391,7 +429,7 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: 
     }
     const styleRoll = ctx.rng();
     const buildingStyle: BuildingStyle = styleRoll < 0.48 ? 'residential' : styleRoll < 0.70 ? 'warehouse' : styleRoll < 0.83 ? 'mansion' : styleRoll < 0.93 ? 'bunker' : 'hangar';
-    obstacles.push({ id: `building_${obstacleId++}`, kind: 'building', x, y, w, h, buildingSize, buildingStyle, biome: biomeAtPoint(x + w / 2, y + h / 2, biomes) });
+    pushObstacle(obstacles, { id: `building_${obstacleId++}`, kind: 'building', x, y, w, h, buildingSize, buildingStyle, biome: biomeAtPoint(x + w / 2, y + h / 2, biomes) });
     return true;
   };
 
@@ -426,7 +464,7 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: 
     if (ctx.rng() > 0.22) {
       const towerX = clamp(settlement.x + (ctx.rng() - 0.5) * 520, minX, maxX - 76);
       const towerY = clamp(settlement.y + (ctx.rng() - 0.5) * 520, minY, maxY - 76);
-      obstacles.push({ id: `tower_${obstacleId++}`, kind: 'tower', x: towerX, y: towerY, w: 76, h: 76, r: 38, biome: biomeAtPoint(towerX, towerY, biomes) });
+      pushObstacle(obstacles, { id: `tower_${obstacleId++}`, kind: 'tower', x: towerX, y: towerY, w: 76, h: 76, r: 38, biome: biomeAtPoint(towerX, towerY, biomes) });
     }
     if (index > 0) {
       const previous = settlements[index - 1];
@@ -445,7 +483,7 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: 
     const w = kind === 'lake' ? 160 + ctx.rng() * 150 : kind === 'farm' ? 130 + ctx.rng() * 90 : kind === 'ruins' ? 115 + ctx.rng() * 80 : 28 + ctx.rng() * 22;
     const h = kind === 'lake' ? 95 + ctx.rng() * 90 : kind === 'farm' ? 105 + ctx.rng() * 70 : kind === 'ruins' ? 85 + ctx.rng() * 65 : 28 + ctx.rng() * 20;
     if (buildingRects().some((rect) => overlapsRect({ x, y, w, h }, rect, 18))) continue;
-    obstacles.push({ id: `${kind}_${obstacleId++}`, kind, x, y, w, h, r: undefined, biome });
+    pushObstacle(obstacles, { id: `${kind}_${obstacleId++}`, kind, x, y, w, h, r: undefined, biome });
   }
 
   // Nature varies with biome: desert gets cactus and bare rock, snow gets pale pines and boulders.
@@ -470,7 +508,7 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: 
         const rect = { x: obstacle.x - 22, y: obstacle.y - 22, w: (obstacle.w ?? 60) + 44, h: (obstacle.h ?? 60) + 44 };
         return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
       })) continue;
-      obstacles.push({ id: `${kind}_${obstacleId++}`, kind, x, y, r: radius, biome });
+      pushObstacle(obstacles, { id: `${kind}_${obstacleId++}`, kind, x, y, r: radius, biome });
       placed = true;
     }
   }
@@ -776,6 +814,7 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.loot = [];
   state.bullets = [];
   state.explosions = [];
+  state.debris = [];
   state.nextEntityId = 1;
   state.storm = { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 };
   state.plane = { active: true, x: LAND_MARGIN + 80, y: LAND_MARGIN + 150, angle: Math.atan2(WORLD_H - LAND_MARGIN - 150 - (LAND_MARGIN + 150), WORLD_W - 2 * (LAND_MARGIN + 80)), frame: 0 };
@@ -1155,6 +1194,81 @@ function bulletHitsObstacle(bullet: Bullet, obstacle: Obstacle): boolean {
   return bullet.x >= obstacle.x - 2 && bullet.x <= obstacle.x + (obstacle.w ?? 60) + 2 && bullet.y >= obstacle.y - 2 && bullet.y <= obstacle.y + (obstacle.h ?? 60) + 2;
 }
 
+function obstacleDamageBounds(obstacle: Obstacle): Rect {
+  if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
+    const radius = obstacle.r ?? 14;
+    return { x: obstacle.x - radius, y: obstacle.y - radius, w: radius * 2, h: radius * 2 };
+  }
+  return { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 };
+}
+
+function spawnObstacleDebris(state: FortmoddState, obstacle: Obstacle, x: number, y: number): void {
+  const count = obstacle.kind === 'building' && obstacle.buildingSize === 'giant' ? 14
+    : obstacle.kind === 'building' && obstacle.buildingSize === 'large' ? 11
+    : obstacle.kind === 'building' && obstacle.buildingSize === 'medium' ? 9 : 6;
+  const color = obstacle.kind === 'tree' ? '#367a43'
+    : obstacle.kind === 'rock' ? '#89938e'
+    : obstacle.kind === 'cactus' ? '#438651'
+    : obstacle.kind === 'crate' ? '#b8844e'
+    : obstacle.kind === 'ruins' ? '#958b79' : '#b98d60';
+  for (let i = 0; i < count; i += 1) {
+    const angle = (i / count) * TWO_PI + ((obstacle.x + obstacle.y) % 29) * 0.01;
+    const speed = 1.1 + (i % 4) * 0.42;
+    const life = 18 + (i % 5) * 2;
+    state.debris.push({
+      id: makeId(state, 'debris'), x, y,
+      vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+      life, maxLife: life, color,
+      size: 3 + (i % 3) * 1.5, angle, spin: (i % 2 === 0 ? 1 : -1) * (0.06 + (i % 3) * 0.02),
+    });
+  }
+}
+
+function applyObstacleDamage(state: FortmoddState, obstacle: Obstacle, amount: number, hitX = obstacle.x, hitY = obstacle.y): void {
+  const maxHp = obstacle.maxHp ?? obstacleMaxHp(obstacle);
+  if (maxHp <= 0 || amount <= 0) return;
+  if (obstacle.hp === undefined) obstacle.hp = maxHp;
+  obstacle.maxHp = maxHp;
+  obstacle.hp = Math.max(0, obstacle.hp - amount);
+  if (obstacle.hp > 0) return;
+
+  const index = state.obstacles.findIndex((candidate) => candidate.id === obstacle.id);
+  if (index < 0) return;
+  const destroyed = state.obstacles.splice(index, 1)[0];
+  const bounds = obstacleDamageBounds(destroyed);
+  const debrisX = clamp(hitX, bounds.x, bounds.x + bounds.w);
+  const debrisY = clamp(hitY, bounds.y, bounds.y + bounds.h);
+  spawnObstacleDebris(state, destroyed, debrisX, debrisY);
+
+  // Destruction rewards encourage gathering materials without making every object a loot pinata.
+  if (destroyed.kind === 'building') {
+    const wood = destroyed.buildingSize === 'giant' ? 28 : destroyed.buildingSize === 'large' ? 21 : destroyed.buildingSize === 'medium' ? 15 : 9;
+    spawnLoot(state, destroyed.x + (destroyed.w ?? 80) / 2, destroyed.y + (destroyed.h ?? 60) / 2, 'wood', wood);
+  } else if (destroyed.kind === 'warehouse' || destroyed.kind === 'tower' || destroyed.kind === 'farm' || destroyed.kind === 'house') {
+    spawnLoot(state, destroyed.x + (destroyed.w ?? 60) / 2, destroyed.y + (destroyed.h ?? 60) / 2, 'wood', destroyed.kind === 'tower' || destroyed.kind === 'warehouse' ? 18 : 12);
+  } else if (destroyed.kind === 'ruins') {
+    spawnLoot(state, destroyed.x + (destroyed.w ?? 60) / 2, destroyed.y + (destroyed.h ?? 60) / 2, 'coin', 3);
+  } else if (destroyed.kind === 'crate') {
+    spawnLoot(state, destroyed.x + (destroyed.w ?? 28) / 2, destroyed.y + (destroyed.h ?? 28) / 2, 'ammo_box', 30);
+  } else if (destroyed.kind === 'tree') {
+    spawnLoot(state, destroyed.x, destroyed.y, 'wood', 6 + Math.floor((destroyed.r ?? 20) / 5));
+  } else if (destroyed.kind === 'cactus') {
+    spawnLoot(state, destroyed.x, destroyed.y, 'coin', 1);
+  }
+}
+
+function updateDebris(state: FortmoddState): void {
+  for (const piece of state.debris) {
+    piece.x += piece.vx;
+    piece.y += piece.vy;
+    piece.vx *= 0.92;
+    piece.vy *= 0.92;
+    piece.angle += piece.spin;
+    piece.life -= 1;
+  }
+  state.debris = state.debris.filter((piece) => piece.life > 0);
+}
+
 function explodeAt(state: FortmoddState, owner: string, x: number, y: number, radius: number, damage: number): void {
   state.explosions.push({ id: makeId(state, 'explosion'), owner, x, y, radius, life: 10, maxLife: 10 });
   for (const player of Object.values(state.players)) {
@@ -1166,6 +1280,18 @@ function explodeAt(state: FortmoddState, owner: string, x: number, y: number, ra
     if (distanceSquared(x, y, wall.x + wall.w / 2, wall.y + wall.h / 2) <= radius * radius) wall.hp -= damage;
   }
   state.walls = state.walls.filter((wall) => wall.hp > 0);
+
+  for (const obstacle of [...state.obstacles]) {
+    if (obstacleMaxHp(obstacle) <= 0) continue;
+    const bounds = obstacleDamageBounds(obstacle);
+    const nearestX = clamp(x, bounds.x, bounds.x + bounds.w);
+    const nearestY = clamp(y, bounds.y, bounds.y + bounds.h);
+    const distanceSquaredToBounds = distanceSquared(x, y, nearestX, nearestY);
+    if (distanceSquaredToBounds > radius * radius) continue;
+    const distance = Math.sqrt(distanceSquaredToBounds);
+    const falloff = Math.max(0.35, 1 - distance / Math.max(1, radius) * 0.65);
+    applyObstacleDamage(state, obstacle, Math.max(1, Math.round(damage * falloff)), nearestX, nearestY);
+  }
 }
 
 function updateBullet(state: FortmoddState, bullet: Bullet): void {
@@ -1187,9 +1313,13 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
       return;
     }
   }
-  for (const obstacle of state.obstacles) {
+  for (const obstacle of [...state.obstacles]) {
     if (bulletHitsObstacle(bullet, obstacle)) {
-      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+      if (bullet.explosionRadius) {
+        explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+      } else {
+        applyObstacleDamage(state, obstacle, bullet.damage, bullet.x, bullet.y);
+      }
       bullet.life = 0;
       return;
     }
@@ -1233,7 +1363,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '18',
+  version: '19',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -1258,6 +1388,7 @@ export default defineSim({
       chests: map.chests,
       bullets: [],
       explosions: [],
+      debris: [],
       storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 },
       plane: { active: false, x: LAND_MARGIN + 80, y: LAND_MARGIN + 150, angle: Math.atan2(WORLD_H - LAND_MARGIN - 150 - (LAND_MARGIN + 150), WORLD_W - 2 * (LAND_MARGIN + 80)), frame: 0 },
       nextEntityId: 1,
@@ -1319,6 +1450,7 @@ export default defineSim({
       state.roundFrame = 0;
       state.bullets = [];
       state.explosions = [];
+      state.debris = [];
       return;
     }
 
@@ -1512,6 +1644,7 @@ export default defineSim({
     state.bullets = state.bullets.filter((bullet) => bullet.life > 0);
     for (const explosion of state.explosions) explosion.life -= 1;
     state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
+    updateDebris(state);
     state.walls = state.walls.filter((wall) => wall.hp > 0);
 
     const survivors = Object.values(state.players).filter((player) => !player.eliminated && player.deadFrames === 0 && player.health > 0);

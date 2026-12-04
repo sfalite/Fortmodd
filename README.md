@@ -183,3 +183,12 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Reduced maximum wooden-wall build distance from 420 to 120 world units (about 71% shorter).
 - Both the client preview and authoritative simulation use the same range, so the preview turns red outside the shorter reach and the server rejects out-of-range placements too.
 - No other build settings, sounds, biomes, or match rules were changed.
+
+
+## v20 — Destructible buildings and world objects
+
+- Solid map structures now have server-authoritative hit points; building size/style determines durability.
+- Bullets and blast-radius damage can break buildings, towers, ruins, farms, crates, trees, rocks, and cacti.
+- Damaged objects show an HP bar; destruction creates short-lived debris and selected structures drop wood, coins, or ammo.
+- Lakes and bushes remain non-destructible by design.
+- Added replicated debris state for multiplayer rendering. Rapier 2D remains excluded.
