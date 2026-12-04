@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd: a procedural 2D multiplayer battle royale for modd.io with vehicles, NPCs, dynamic weather and persistent career challenges",
+  "description": "Fortmodd: procedural 2D multiplayer battle royale for modd.io with SDK-integrated Planck player physics, vehicles, NPCs, dynamic weather and career challenges",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",

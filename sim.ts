@@ -1,8 +1,10 @@
 import { defineSim } from '@moddio/sim';
+import { planck, pl } from '@moddio/sim/planck';
 
 const WORLD_W = 6000;
 const WORLD_H = 4500;
 const PLAYER_R = 13;
+const PHYSICS_SCALE = 32; // Planck works in meters; game coordinates are pixels.
 const LAND_MARGIN = 260; // the outer coastline is ocean; players stay safely on land.
 const BUILD_SIZE = 48;
 const WALL_WOOD_COST = 10;
@@ -69,7 +71,7 @@ type Player = {
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
   prevBuild: boolean; prevBuildConfirm: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number;
-  wood: number; weapons: (WeaponStack | null)[]; activeSlot: number; vehicleId: string | null;
+  wood: number; weapons: (WeaponStack | null)[]; activeSlot: number; vehicleId: string | null; physicsBody: number | null;
   cooldown: number; reloadFrames: number; reloading: boolean;
 };
 
@@ -297,7 +299,15 @@ function hasLineOfSightToChest(state: FortmoddState, player: Player, chest: Ches
   return true;
 }
 
-function positionBlocked(state: FortmoddState, x: number, y: number, radius: number, ignorePlayerId?: string, playerIds?: string[]): boolean {
+function positionBlocked(
+  state: FortmoddState,
+  x: number,
+  y: number,
+  radius: number,
+  ignorePlayerId?: string,
+  playerIds?: string[],
+  ignorePlayerCollisions = false,
+): boolean {
   if (x < LAND_MARGIN + radius || y < LAND_MARGIN + radius || x > WORLD_W - LAND_MARGIN - radius || y > WORLD_H - LAND_MARGIN - radius) return true;
 
   for (const obstacle of state.obstacles) {
@@ -308,14 +318,122 @@ function positionBlocked(state: FortmoddState, x: number, y: number, radius: num
     if (circleTouchesRect(x, y, radius, wall)) return true;
   }
 
-  const orderedPlayerIds = playerIds ?? Object.keys(state.players).sort();
-  for (const id of orderedPlayerIds) {
-    if (id === ignorePlayerId) continue;
-    const other = state.players[id];
-    if (other.eliminated || other.deadFrames > 0 || other.inPlane || other.parachuting) continue;
-    if (distanceSquared(x, y, other.x, other.y) < (radius + PLAYER_R) * (radius + PLAYER_R)) return true;
+  // Planck handles living on-foot player-to-player collisions. Other checks still use this
+  // deterministic point test so spawning, parachutes, NPCs, and vehicles keep their old rules.
+  if (!ignorePlayerCollisions) {
+    const orderedPlayerIds = playerIds ?? Object.keys(state.players).sort();
+    for (const id of orderedPlayerIds) {
+      if (id === ignorePlayerId) continue;
+      const other = state.players[id];
+      if (other.eliminated || other.deadFrames > 0 || other.inPlane || other.parachuting || other.vehicleId) continue;
+      if (distanceSquared(x, y, other.x, other.y) < (radius + PLAYER_R) * (radius + PLAYER_R)) return true;
+    }
   }
   return false;
+}
+
+function destroyPlayerPhysicsBody(player: Player | undefined, world: any): void {
+  if (!player || player.physicsBody === null) return;
+  const body = world.bodyOf(player.physicsBody);
+  if (body) world.destroyBody(body);
+  player.physicsBody = null;
+}
+
+function createPlayerPhysicsBody(player: Player, world: any): any {
+  if (player.physicsBody !== null) {
+    const existing = world.bodyOf(player.physicsBody);
+    if (existing) return existing;
+  }
+  const body = world.createBody({
+    type: 'dynamic',
+    position: pl.Vec2(player.x / PHYSICS_SCALE, player.y / PHYSICS_SCALE),
+    fixedRotation: true,
+  });
+  body.createFixture(pl.Circle(PLAYER_R / PHYSICS_SCALE), {
+    density: 1,
+    friction: 0,
+    restitution: 0,
+  });
+  player.physicsBody = world.idOf(body);
+  return body;
+}
+
+function stepPlayerPhysics(state: FortmoddState, ctx: any, playerIds: string[]): void {
+  const world = ctx.physics;
+  const previous: Record<string, { x: number; y: number }> = {};
+  const activeById: Record<string, boolean> = {};
+
+  // Body creation follows sorted player IDs, making handle allocation stable in every sim.
+  for (const id of playerIds) {
+    const player = state.players[id];
+    const body = createPlayerPhysicsBody(player, world);
+    previous[id] = { x: player.x, y: player.y };
+
+    const active = state.phase === 'playing'
+      && !player.eliminated
+      && player.deadFrames <= 0
+      && !player.inPlane
+      && !player.parachuting
+      && !player.vehicleId;
+    activeById[id] = active;
+
+    const position = body.getPosition();
+    const bodyX = position.x * PHYSICS_SCALE;
+    const bodyY = position.y * PHYSICS_SCALE;
+    const movedOutsidePhysics = Math.abs(bodyX - player.x) > 0.01 || Math.abs(bodyY - player.y) > 0.01;
+    if (!active || movedOutsidePhysics) {
+      body.setTransform(pl.Vec2(player.x / PHYSICS_SCALE, player.y / PHYSICS_SCALE), 0);
+      body.setLinearVelocity(pl.Vec2(0, 0));
+    }
+    body.setActive(active);
+
+    if (!active) continue;
+
+    let velocityX = 0;
+    let velocityY = 0;
+    const moveLength = Math.hypot(player.moveX, player.moveY);
+    if (moveLength > 0.01) {
+      let speed = player.speedBoostFrames > 1 ? 10.2 : 7.2;
+      const weather = state.dynamicEvent;
+      if (weather && ['sandstorm', 'snowfall', 'rain', 'fog'].includes(weather.kind)
+        && distanceSquared(player.x, player.y, weather.x, weather.y) <= weather.radius * weather.radius) {
+        speed *= weather.kind === 'sandstorm' ? 0.82
+          : weather.kind === 'snowfall' ? 0.90
+          : weather.kind === 'rain' ? 0.95 : 0.92;
+      }
+      const directionX = player.moveX / Math.max(1, moveLength);
+      const directionY = player.moveY / Math.max(1, moveLength);
+      const dx = directionX * speed;
+      const dy = directionY * speed;
+      const nextX = player.x + dx;
+      const canMoveX = !positionBlocked(state, nextX, player.y, PLAYER_R, player.id, playerIds, true);
+      const xAfterMove = canMoveX ? nextX : player.x;
+      const canMoveY = !positionBlocked(state, xAfterMove, player.y + dy, PLAYER_R, player.id, playerIds, true);
+      if (canMoveX) velocityX = directionX * speed * 20 / PHYSICS_SCALE;
+      if (canMoveY) velocityY = directionY * speed * 20 / PHYSICS_SCALE;
+    }
+    body.setLinearVelocity(pl.Vec2(velocityX, velocityY));
+  }
+
+  world.step(1 / 20, 8, 3);
+
+  for (const id of playerIds) {
+    const player = state.players[id];
+    const body = world.bodyOf(player.physicsBody);
+    if (!body || !activeById[id]) continue;
+    const position = body.getPosition();
+    const nextX = position.x * PHYSICS_SCALE;
+    const nextY = position.y * PHYSICS_SCALE;
+    if (positionBlocked(state, nextX, nextY, PLAYER_R, id, playerIds, true)) {
+      player.x = previous[id].x;
+      player.y = previous[id].y;
+      body.setTransform(pl.Vec2(player.x / PHYSICS_SCALE, player.y / PHYSICS_SCALE), 0);
+      body.setLinearVelocity(pl.Vec2(0, 0));
+    } else {
+      player.x = nextX;
+      player.y = nextY;
+    }
+  }
 }
 
 function findSpawn(state: FortmoddState, ctx: any, ignorePlayerId?: string, playerIds?: string[]): { x: number; y: number } {
@@ -891,6 +1009,7 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     wood: 50,
     weapons: [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null],
     vehicleId: null,
+    physicsBody: null,
     activeSlot: 0,
     cooldown: 0,
     reloadFrames: 0,
@@ -906,6 +1025,7 @@ function syncBots(state: FortmoddState, ctx: any): void {
   const currentBotIds = Object.keys(state.players).filter((id) => state.players[id].isBot).sort();
   for (const id of currentBotIds) {
     if (!desiredIds.includes(id)) {
+      destroyPlayerPhysicsBody(state.players[id], ctx.physics);
       delete state.players[id];
       removedBotIds.push(id);
     }
@@ -1881,8 +2001,10 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '25',
-  // Predict the whole deterministic world so locally fired shots and hits respond immediately.
+  version: '26',
+  // Planck is supplied by the modd.io SDK; no vendored physics bundle is needed.
+  physics: { ...planck({ gravity: { x: 0, y: 0 } }), canonicalEvery: 100 },
+  // Keep whole-world prediction to preserve the current immediate-input behavior.
   predict: 'world',
   tickRate: 20,
   maxPlayers: 32,
@@ -1931,6 +2053,7 @@ export default defineSim({
   },
 
   leave(state: FortmoddState, id: string, ctx) {
+    destroyPlayerPhysicsBody(state.players[id], ctx.physics);
     delete state.players[id];
     syncBots(state, ctx);
     if (humanPlayerCount(state) === 0) {
@@ -1961,11 +2084,22 @@ export default defineSim({
     player.jump = input.buttons.jump;
   },
 
+  render(state: FortmoddState) {
+    return {
+      ...state,
+      physicsBodies: Object.keys(state.players).sort().map((id) => {
+        const player = state.players[id];
+        return { id, x: player.x, y: player.y, radius: PLAYER_R };
+      }),
+    };
+  },
+
   step(state: FortmoddState, ctx) {
     state.frame = ctx.frame;
     syncBots(state, ctx);
-    const humans = humanPlayerCount(state);
     const playerIds = Object.keys(state.players).sort();
+    stepPlayerPhysics(state, ctx, playerIds);
+    const humans = humanPlayerCount(state);
     const playerCount = playerIds.length;
 
     if (humans === 0) {
@@ -2135,20 +2269,7 @@ export default defineSim({
         else { const seat = Math.max(0, riddenVehicle.passengers.indexOf(player.id)); const seatAngle = riddenVehicle.angle + Math.PI / 2 + (seat % 2 ? Math.PI : 0); player.x = riddenVehicle.x + Math.cos(seatAngle) * 9; player.y = riddenVehicle.y + Math.sin(seatAngle) * 9; }
         player.fire = false; player.build = false; player.buildConfirm = false; player.reloadRequest = false; player.drop = false;
       }
-      const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
-      if (!riddenVehicle && moveLength > 0.01) {
-        let movementSpeed = player.speedBoostFrames > 0 ? 10.2 : 7.2;
-        const weather = state.dynamicEvent;
-        if (weather && ['sandstorm', 'snowfall', 'rain', 'fog'].includes(weather.kind) && distanceSquared(player.x, player.y, weather.x, weather.y) <= weather.radius * weather.radius) {
-          movementSpeed *= weather.kind === 'sandstorm' ? 0.82 : weather.kind === 'snowfall' ? 0.90 : weather.kind === 'rain' ? 0.95 : 0.92;
-        }
-        const dx = (player.moveX / Math.max(1, moveLength)) * movementSpeed;
-        const dy = (player.moveY / Math.max(1, moveLength)) * movementSpeed;
-        const nextX = player.x + dx;
-        if (!positionBlocked(state, nextX, player.y, PLAYER_R, player.id, playerIds)) player.x = nextX;
-        const nextY = player.y + dy;
-        if (!positionBlocked(state, player.x, nextY, PLAYER_R, player.id, playerIds)) player.y = nextY;
-      }
+      // Planck has already integrated this tick's movement and player-to-player contacts.
 
       // Slot selection is level-triggered and idempotent: the client keeps taps latched
       // for several input samples, so a short press cannot vanish between server ticks.
