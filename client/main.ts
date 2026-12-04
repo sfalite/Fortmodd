@@ -2,6 +2,7 @@ import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchR
 
 const WORLD_W = 6000;
 const WORLD_H = 4500;
+const LAND_MARGIN = 260;
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
@@ -165,20 +166,25 @@ function getInput() {
   };
 }
 
-type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol'; ammo: number; reserve: number };
+type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol' | 'carbine' | 'dmr' | 'minigun' | 'launcher' | 'grenade' | 'energy_blaster'; ammo: number; reserve: number };
 type Player = {
   id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number;
   deadFrames: number; eliminated?: boolean; kills: number; deaths: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
 };
-type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
+type BiomeKind = 'grassland' | 'desert' | 'snow' | 'forest' | 'wetlands';
+type BiomeRegion = { id: string; kind: Exclude<BiomeKind, 'grassland'>; x: number; y: number; rx: number; ry: number; rotation: number };
+type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number; width: number };
+type Rect = { x: number; y: number; w: number; h: number };
+type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: 'small' | 'medium' | 'large' | 'giant'; buildingStyle?: 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker' };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number; ammo?: number; reserve?: number };
 type Chest = { id: string; x: number; y: number };
-type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
+type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
+type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type GameState = {
-  players: Record<string, Player>; obstacles: Obstacle[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[];
+  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[];
   storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
@@ -192,9 +198,9 @@ const lastMuzzleObservation = new Map<string, MuzzleObservation>();
 const lastMuzzleFlashAt = new Map<string, number>();
 let muzzleTrackingInitialized = false;
 
-const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol' };
-const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
-const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
+const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol', carbine: 'Carbine', dmr: 'Marksman Rifle', minigun: 'Minigun', launcher: 'Grenade Launcher', grenade: 'Grenade', energy_blaster: 'Energy Blaster' };
+const lootColors: Record<string, string> = { pistol: '#f3c969', rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', carbine: '#d8c85b', dmr: '#b89cf6', minigun: '#f78b67', launcher: '#ed765a', grenade: '#88dd84', energy_blaster: '#5ce7e7', shield: '#4cc6ff', big_shield: '#4c8eff', medkit: '#ff6868', health_pack: '#f68d9d', wood: '#b9844e', ammo: '#e9df9a', ammo_box: '#fff0a0', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
+const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', carbine: 'CARBINE', dmr: 'MARKSMAN RIFLE', minigun: 'MINIGUN', launcher: 'GRENADE LAUNCHER', grenade: 'GRENADE', energy_blaster: 'ENERGY BLASTER', shield: 'SHIELD', big_shield: 'BIG SHIELD', medkit: 'MEDKIT', health_pack: 'HEALTH PACK', wood: 'WOOD', ammo: 'AMMO', ammo_box: 'AMMO BOX', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
 
 type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun';
 type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number; baseVolume: number; url: string };
@@ -205,6 +211,12 @@ const weaponSoundFamily: Record<string, ShotSoundFamily> = {
   smg: 'rifle',
   sniper: 'rifle',
   burst: 'rifle',
+  carbine: 'rifle',
+  dmr: 'rifle',
+  minigun: 'rifle',
+  launcher: 'shotgun',
+  grenade: 'shotgun',
+  energy_blaster: 'rifle',
   shotgun: 'shotgun',
 };
 
@@ -240,6 +252,8 @@ const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
 };
 const reloadSoundPool = makeAudioPool(reloadAudioUrl, 3, 0.5);
 const deathSoundPool = makeAudioPool(deathAudioUrl, 4, 0.58);
+const itemPickupPool = makeAudioPool(new URL('../assets/item_pickup.wav', import.meta.url).href, 4, 0.45);
+const explosionPool = makeAudioPool(new URL('../assets/explosion.wav', import.meta.url).href, 4, 0.42);
 
 function playSpatialSound(pool: AudioVoicePool, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
   const distance = Math.hypot(sourceX - listenerX, sourceY - listenerY);
@@ -278,6 +292,8 @@ type PlayerAudioObservation = {
 };
 const lastPlayerAudioObservations = new Map<string, PlayerAudioObservation>();
 const lastKnownBulletIds = new Set<string>();
+const lastKnownExplosionIds = new Set<string>();
+let lastLocalLootSnapshot = '';
 let audioHasInitialState = false;
 
 function updateGameAudio(state: GameState, localId: string): void {
@@ -291,7 +307,23 @@ function updateGameAudio(state: GameState, localId: string): void {
   const listenerY = listener?.y ?? WORLD_H / 2;
   const currentlyPresent = new Set(Object.keys(players));
   const ammoShotOwners = new Set<string>();
-
+  if (localPlayer) {
+    const snapshot = JSON.stringify({
+      weapons: (localPlayer.weapons ?? []).map((weapon) => weapon ? { type: weapon.type, reserve: weapon.reserve } : null),
+      health: localPlayer.health, shield: localPlayer.shield, wood: localPlayer.wood, coins: localPlayer.coins, speedActive: (localPlayer.speedBoostFrames ?? 0) > 0, stormActive: (localPlayer.stormGuardFrames ?? 0) > 0, magnetActive: (localPlayer.magnetFrames ?? 0) > 0,
+    });
+    if (audioHasInitialState && lastLocalLootSnapshot && snapshot !== lastLocalLootSnapshot) {
+      try {
+        const before = JSON.parse(lastLocalLootSnapshot) as { weapons: Array<{type:string;reserve:number}|null>; health:number; shield:number; wood:number; coins:number; speedActive:boolean; stormActive:boolean; magnetActive:boolean };
+        const after = JSON.parse(snapshot) as typeof before;
+        const gainedWeapon = after.weapons.some((weapon, index) => !!weapon && (!before.weapons[index] || before.weapons[index]?.type !== weapon.type));
+        const gainedReserve = after.weapons.some((weapon, index) => !!weapon && !!before.weapons[index] && weapon.type === before.weapons[index]?.type && weapon.reserve > (before.weapons[index]?.reserve ?? 0));
+        const gainedStat = after.health > before.health || after.shield > before.shield || after.wood > before.wood || after.coins > before.coins || (!before.speedActive && after.speedActive) || (!before.stormActive && after.stormActive) || (!before.magnetActive && after.magnetActive);
+        if (gainedWeapon || gainedReserve || gainedStat) playSpatialSound(itemPickupPool, localPlayer.x, localPlayer.y, listenerX, listenerY, true);
+      } catch { /* snapshot was malformed; audio stays available */ }
+    }
+    lastLocalLootSnapshot = snapshot;
+  }
   for (const id of Object.keys(players)) {
     const player = players[id];
     const slot = Math.max(0, Math.min(2, player.activeSlot ?? 0));
@@ -325,6 +357,18 @@ function updateGameAudio(state: GameState, localId: string): void {
     }
     lastPlayerAudioObservations.set(id, current);
   }
+
+  const explosions = state.explosions ?? [];
+  const currentExplosionIds = new Set<string>();
+  for (const explosion of explosions) {
+    if (!explosion?.id) continue;
+    currentExplosionIds.add(explosion.id);
+    if (audioHasInitialState && !lastKnownExplosionIds.has(explosion.id)) {
+      playSpatialSound(explosionPool, explosion.x, explosion.y, listenerX, listenerY, explosion.owner === localId);
+    }
+  }
+  lastKnownExplosionIds.clear();
+  for (const id of currentExplosionIds) lastKnownExplosionIds.add(id);
 
   const bullets = state.bullets ?? [];
   const currentBulletIds = new Set<string>();
@@ -545,74 +589,176 @@ function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number,
   c.closePath();
 }
 
-function drawGround(c: CanvasRenderingContext2D, camX: number, camY: number, width: number, height: number, zoom: number): void {
-  c.fillStyle = '#70b957';
-  c.fillRect(0, 0, WORLD_W, WORLD_H);
-  // Distinct landscape zones: dry fields, darker forests and a pale quarry.
-  c.fillStyle = 'rgba(211, 185, 111, .30)';
-  c.beginPath(); c.ellipse(4050, 610, 520, 360, -.18, 0, Math.PI * 2); c.fill();
-  c.beginPath(); c.ellipse(950, 3140, 440, 250, .14, 0, Math.PI * 2); c.fill();
-  c.fillStyle = 'rgba(23, 87, 47, .16)';
-  c.beginPath(); c.ellipse(460, 2080, 460, 560, -.2, 0, Math.PI * 2); c.fill();
-  c.beginPath(); c.ellipse(3200, 2180, 500, 420, .4, 0, Math.PI * 2); c.fill();
-  c.fillStyle = 'rgba(134, 139, 121, .23)';
-  c.beginPath(); c.ellipse(1700, 2710, 330, 215, .25, 0, Math.PI * 2); c.fill();
-  c.fillStyle = 'rgba(211, 185, 111, .22)';
-  c.beginPath(); c.ellipse(5200, 2850, 760, 650, -.25, 0, Math.PI * 2); c.fill();
-  c.fillStyle = 'rgba(23, 87, 47, .17)';
-  c.beginPath(); c.ellipse(1100, 3950, 680, 400, .2, 0, Math.PI * 2); c.fill();
-  c.fillStyle = 'rgba(87, 139, 150, .18)';
-  c.beginPath(); c.ellipse(3650, 4120, 620, 210, .08, 0, Math.PI * 2); c.fill();
+function traceLandShape(c: CanvasRenderingContext2D): void {
+  c.beginPath();
+  c.moveTo(218, 335);
+  c.bezierCurveTo(252, 260, 310, 198, 420, 204);
+  c.bezierCurveTo(610, 210, 770, 244, 930, 213);
+  c.bezierCurveTo(1190, 163, 1355, 232, 1580, 212);
+  c.bezierCurveTo(1830, 190, 2060, 245, 2310, 202);
+  c.bezierCurveTo(2550, 168, 2810, 224, 3035, 193);
+  c.bezierCurveTo(3320, 154, 3530, 218, 3770, 185);
+  c.bezierCurveTo(4050, 145, 4260, 242, 4520, 208);
+  c.bezierCurveTo(4840, 167, 5150, 225, 5420, 200);
+  c.bezierCurveTo(5650, 180, 5780, 244, 5820, 342);
+  c.bezierCurveTo(5864, 610, 5794, 814, 5822, 1040);
+  c.bezierCurveTo(5866, 1320, 5798, 1560, 5836, 1800);
+  c.bezierCurveTo(5870, 2070, 5808, 2290, 5840, 2540);
+  c.bezierCurveTo(5874, 2800, 5792, 3070, 5820, 3300);
+  c.bezierCurveTo(5842, 3590, 5790, 3860, 5824, 4100);
+  c.bezierCurveTo(5844, 4260, 5730, 4345, 5570, 4308);
+  c.bezierCurveTo(5310, 4260, 5110, 4328, 4870, 4295);
+  c.bezierCurveTo(4610, 4265, 4350, 4332, 4100, 4298);
+  c.bezierCurveTo(3830, 4258, 3590, 4330, 3330, 4305);
+  c.bezierCurveTo(3070, 4280, 2810, 4342, 2560, 4306);
+  c.bezierCurveTo(2290, 4270, 2040, 4340, 1780, 4300);
+  c.bezierCurveTo(1530, 4264, 1300, 4336, 1040, 4300);
+  c.bezierCurveTo(800, 4270, 600, 4330, 390, 4290);
+  c.bezierCurveTo(242, 4260, 181, 4154, 202, 3980);
+  c.bezierCurveTo(234, 3725, 172, 3500, 208, 3250);
+  c.bezierCurveTo(245, 3005, 178, 2770, 208, 2530);
+  c.bezierCurveTo(238, 2260, 178, 2020, 208, 1760);
+  c.bezierCurveTo(238, 1520, 176, 1270, 212, 1030);
+  c.bezierCurveTo(246, 790, 178, 560, 218, 335);
+  c.closePath();
+}
+
+function biomePalette(kind: BiomeKind): { ground: string; detail: string; minimap: string } {
+  if (kind === 'desert') return { ground: 'rgba(220,188,111,.82)', detail: 'rgba(156,117,56,.18)', minimap: '#d2b66e' };
+  if (kind === 'snow') return { ground: 'rgba(220,235,242,.88)', detail: 'rgba(129,169,186,.18)', minimap: '#dcecf3' };
+  if (kind === 'forest') return { ground: 'rgba(44,111,59,.58)', detail: 'rgba(22,68,39,.20)', minimap: '#34764a' };
+  return { ground: 'rgba(110,153,106,.70)', detail: 'rgba(36,100,88,.20)', minimap: '#789e79' };
+}
+
+function buildingWallRects(building: Obstacle): Rect[] {
+  const x = building.x; const y = building.y; const w = building.w ?? 140; const h = building.h ?? 105; const t = 10;
+  const centerX = x + w / 2;
+  const doorHalf = Math.max(16, Math.min(23, w * 0.075));
+  const walls: Rect[] = [
+    { x, y, w, h: t }, { x, y: y + t, w: t, h: h - t }, { x: x + w - t, y: y + t, w: t, h: h - t },
+    { x, y: y + h - t, w: Math.max(0, w / 2 - doorHalf), h: t },
+    { x: centerX + doorHalf, y: y + h - t, w: Math.max(0, w / 2 - doorHalf), h: t },
+  ];
+  if (w >= 112 && h >= 88) {
+    const dividerY = y + h * 0.61; const corridorHalf = Math.max(17, Math.min(24, w * 0.075));
+    walls.push({ x: x + t, y: dividerY, w: Math.max(0, w / 2 - corridorHalf - t), h: t }, { x: centerX + corridorHalf, y: dividerY, w: Math.max(0, w / 2 - corridorHalf - t), h: t });
+    for (const fraction of [0.31, 0.69]) {
+      const wallX = x + w * fraction; const doorY = y + h * 0.33; const gap = Math.max(14, Math.min(19, h * 0.07));
+      walls.push({ x: wallX - t / 2, y: y + t, w: t, h: Math.max(0, doorY - gap - y - t) }, { x: wallX - t / 2, y: doorY + gap, w: t, h: Math.max(0, dividerY - doorY - gap) });
+    }
+  }
+  if ((building.buildingSize === 'large' || building.buildingSize === 'giant') && w >= 190) {
+    const dividerY = y + h * 0.31; const gap = Math.max(17, Math.min(24, w * 0.075));
+    walls.push({ x: x + t, y: dividerY, w: Math.max(0, w / 2 - gap - t), h: t }, { x: centerX + gap, y: dividerY, w: Math.max(0, w / 2 - gap - t), h: t });
+  }
+  if (building.buildingSize === 'giant' && w >= 290 && h >= 190) {
+    const innerY = y + h * 0.80;
+    walls.push({ x: x + t, y: innerY, w: Math.max(0, w * 0.30 - t), h: t }, { x: x + w * 0.70, y: innerY, w: Math.max(0, w * 0.30 - t), h: t });
+  }
+  return walls.filter((wall) => wall.w > 1 && wall.h > 1);
+}
+
+function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number, camY: number, width: number, height: number, zoom: number): void {
+  // The playable island floats in an ocean that extends beyond the visible map edges.
+  c.fillStyle = '#147fa5'; c.fillRect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
+  c.save();
+  c.strokeStyle = 'rgba(204,245,245,.18)'; c.lineWidth = 2;
+  const waveStep = 150;
+  const minX = Math.floor((camX - width / (2 * zoom)) / waveStep) * waveStep;
+  const maxX = camX + width / (2 * zoom) + waveStep;
+  const minY = Math.floor((camY - height / (2 * zoom)) / waveStep) * waveStep;
+  const maxY = camY + height / (2 * zoom) + waveStep;
+  for (let wx = minX; wx < maxX; wx += waveStep) {
+    for (let wy = minY; wy < maxY; wy += waveStep) {
+      if (wx > 0 && wx < WORLD_W && wy > 0 && wy < WORLD_H) continue;
+      c.beginPath(); c.ellipse(wx + 35, wy + 45, 18, 5, -0.15, 0, Math.PI * 2); c.stroke();
+    }
+  }
+  c.restore();
+  traceLandShape(c); c.fillStyle = '#70b957'; c.fill();
+  c.save(); traceLandShape(c); c.clip();
+  for (const biome of state.biomes ?? []) {
+    const palette = biomePalette(biome.kind);
+    c.save(); c.translate(biome.x, biome.y); c.rotate(biome.rotation); c.fillStyle = palette.ground;
+    c.beginPath(); c.ellipse(0, 0, biome.rx, biome.ry, 0, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = palette.detail; c.lineWidth = 3;
+    for (let i = 0; i < 16; i += 1) {
+      const bx = -biome.rx * 0.8 + (tileHash(i, Math.round(biome.x)) % 1000) / 1000 * biome.rx * 1.6;
+      const by = -biome.ry * 0.8 + (tileHash(i + 44, Math.round(biome.y)) % 1000) / 1000 * biome.ry * 1.6;
+      c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + 15 + (i % 5) * 4, by + (i % 2 ? 4 : -4)); c.stroke();
+    }
+    c.restore();
+  }
   const tile = 96;
-  const minX = Math.max(0, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
-  const maxX = Math.min(WORLD_W, camX + width / (2 * zoom) + tile);
-  const minY = Math.max(0, Math.floor((camY - height / (2 * zoom)) / tile) * tile);
-  const maxY = Math.min(WORLD_H, camY + height / (2 * zoom) + tile);
-  for (let x = minX; x < maxX; x += tile) {
-    for (let y = minY; y < maxY; y += tile) {
+  const tilesMinX = Math.max(0, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
+  const tilesMaxX = Math.min(WORLD_W, camX + width / (2 * zoom) + tile);
+  const tilesMinY = Math.max(0, Math.floor((camY - height / (2 * zoom)) / tile) * tile);
+  const tilesMaxY = Math.min(WORLD_H, camY + height / (2 * zoom) + tile);
+  for (let x = tilesMinX; x < tilesMaxX; x += tile) {
+    for (let y = tilesMinY; y < tilesMaxY; y += tile) {
       const n = tileHash(x / tile, y / tile) % 4;
       c.fillStyle = ['rgba(48,123,56,.07)', 'rgba(202,230,112,.08)', 'rgba(38,111,57,.05)', 'rgba(240,244,161,.06)'][n];
       c.fillRect(x, y, tile, tile);
       const speck = tileHash(x / tile + 91, y / tile + 23);
-      c.fillStyle = 'rgba(43,103,48,.23)';
+      c.fillStyle = 'rgba(43,103,48,.18)';
       for (let dot = 0; dot < 3; dot += 1) {
-        const px = x + 14 + ((speck >>> (dot * 5)) % 65);
-        const py = y + 12 + ((speck >>> (dot * 4 + 3)) % 66);
-        c.fillRect(px, py, 3, 2);
+        const px = x + 14 + ((speck >>> (dot * 5)) % 65); const py = y + 12 + ((speck >>> (dot * 4 + 3)) % 66); c.fillRect(px, py, 3, 2);
       }
     }
   }
-  // Quiet trails add landmarks without requiring external image files.
-  c.save();
-  c.strokeStyle = 'rgba(206, 190, 126, .28)';
-  c.lineWidth = 42;
-  c.lineCap = 'round';
-  c.beginPath(); c.moveTo(80, 1680); c.bezierCurveTo(930, 1490, 1450, 1750, 2200, 1600); c.bezierCurveTo(3000, 1410, 3760, 1730, 4710, 1510); c.stroke();
-  c.beginPath(); c.moveTo(2360, 100); c.bezierCurveTo(2200, 850, 2580, 1180, 2380, 1760); c.bezierCurveTo(2150, 2400, 2510, 2760, 2300, 3510); c.stroke();
-  c.beginPath(); c.moveTo(280, 400); c.bezierCurveTo(800, 580, 1140, 520, 1590, 790); c.stroke();
-  c.beginPath(); c.moveTo(3280, 220); c.bezierCurveTo(3500, 770, 3430, 1030, 3800, 1220); c.stroke();
-  c.beginPath(); c.moveTo(4680, 1640); c.bezierCurveTo(5060, 1750, 5140, 2120, 5720, 2240); c.stroke();
-  c.beginPath(); c.moveTo(450, 3430); c.bezierCurveTo(1120, 3540, 1530, 3860, 2250, 4280); c.stroke();
-  c.restore();
-
-  // Skyport runway: painted directly onto the ground and intentionally non-blocking.
-  c.save();
-  c.fillStyle = 'rgba(24, 42, 42, .52)'; c.fillRect(4080, 2880, 900, 148);
-  c.strokeStyle = 'rgba(238, 243, 226, .72)'; c.lineWidth = 4; c.strokeRect(4090, 2890, 880, 128);
-  c.setLineDash([28, 20]); c.lineWidth = 5; c.beginPath(); c.moveTo(4120, 2954); c.lineTo(4940, 2954); c.stroke(); c.setLineDash([]);
-  c.fillStyle = 'rgba(17, 39, 29, .8)'; c.font = '900 22px system-ui'; c.textAlign = 'center'; c.textBaseline = 'bottom'; c.fillText('SKYPORT', 4530, 2868);
-  c.restore();
+  c.save(); c.strokeStyle = 'rgba(205,187,131,.57)'; c.lineWidth = 42; c.lineCap = 'round'; c.lineJoin = 'round';
+  for (const road of state.roads ?? []) {
+    c.lineWidth = road.width; c.beginPath(); c.moveTo(road.x1, road.y1); c.lineTo((road.x1 + road.x2) / 2 + (road.y2 - road.y1) * 0.09, (road.y1 + road.y2) / 2 + (road.x1 - road.x2) * 0.09); c.lineTo(road.x2, road.y2); c.stroke();
+    c.strokeStyle = 'rgba(244,232,187,.24)'; c.lineWidth = 2; c.beginPath(); c.moveTo(road.x1, road.y1); c.lineTo(road.x2, road.y2); c.stroke(); c.strokeStyle = 'rgba(205,187,131,.57)';
+  }
+  c.restore(); c.restore();
+  c.save(); traceLandShape(c); c.strokeStyle = 'rgba(226,250,247,.78)'; c.lineWidth = 12; c.stroke(); c.strokeStyle = 'rgba(251,255,236,.38)'; c.lineWidth = 3; c.stroke(); c.restore();
 }
 
 function drawObstacle(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
+  if (obstacle.kind === 'building') {
+    const w = obstacle.w ?? 140; const h = obstacle.h ?? 105;
+    const style = obstacle.buildingStyle ?? 'residential';
+    const biome = obstacle.biome ?? 'grassland';
+    const wallColor = style === 'warehouse' ? '#606e72' : style === 'hangar' ? '#677c87' : style === 'bunker' ? '#686f67' : style === 'mansion' ? '#d4c4a2' : '#ad9470';
+    const roofColor = style === 'warehouse' ? '#8c9b9d' : style === 'hangar' ? '#8ca5ae' : style === 'bunker' ? '#959e8d' : style === 'mansion' ? '#8e5d4f' : '#9d5647';
+    const floorColor = biome === 'snow' ? '#cfdde0' : biome === 'desert' ? '#d6c292' : '#b6a78c';
+    c.fillStyle = 'rgba(19,43,31,.27)'; c.fillRect(obstacle.x + 9, obstacle.y + 12, w, h);
+    c.fillStyle = floorColor; c.fillRect(obstacle.x + 7, obstacle.y + 7, w - 14, h - 14);
+    // Individual rooms use slightly different floor colors, making the interior legible from above.
+    c.fillStyle = biome === 'snow' ? '#dce8ec' : biome === 'desert' ? '#e4d2a2' : '#c5b69a';
+    c.fillRect(obstacle.x + 15, obstacle.y + 15, Math.max(12, w * 0.28), Math.max(12, h * 0.26));
+    c.fillRect(obstacle.x + w * 0.68, obstacle.y + 15, Math.max(12, w * 0.20), Math.max(12, h * 0.26));
+    if (w > 185) { c.fillStyle = 'rgba(91,126,135,.24)'; c.fillRect(obstacle.x + w * .36, obstacle.y + 13, w * .28, h * .22); }
+    // The same wall layout as the authoritative collision geometry preserves doors and corridors.
+    for (const wall of buildingWallRects(obstacle)) {
+      c.fillStyle = wallColor; c.fillRect(wall.x, wall.y, wall.w, wall.h);
+      c.strokeStyle = 'rgba(33,48,39,.86)'; c.lineWidth = 1.5; c.strokeRect(wall.x, wall.y, wall.w, wall.h);
+    }
+    c.strokeStyle = roofColor; c.lineWidth = 4; c.strokeRect(obstacle.x + 2, obstacle.y + 2, w - 4, h - 4);
+    // A small style marker distinguishes each randomly chosen building type.
+    c.fillStyle = roofColor; c.fillRect(obstacle.x + w * .42, obstacle.y + 2, w * .16, 6);
+    if (style === 'warehouse' || style === 'hangar') {
+      c.fillStyle = '#4d6469'; c.fillRect(obstacle.x + w * .42, obstacle.y + h - 8, w * .16, 8);
+    } else {
+      c.fillStyle = '#4f8190'; c.fillRect(obstacle.x + w * .14, obstacle.y + h * .18, 8, 7); c.fillRect(obstacle.x + w * .82, obstacle.y + h * .18, 8, 7);
+    }
+    return;
+  }
+  if (obstacle.kind === 'cactus') {
+    const r = obstacle.r ?? 15;
+    c.fillStyle = 'rgba(55,72,39,.22)'; c.beginPath(); c.ellipse(obstacle.x + 2, obstacle.y + 6, r + 4, r * .72, 0, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#2d7544'; c.lineCap = 'round'; c.lineWidth = 7; c.beginPath(); c.moveTo(obstacle.x, obstacle.y + r); c.lineTo(obstacle.x, obstacle.y - r); c.moveTo(obstacle.x, obstacle.y - 2); c.lineTo(obstacle.x - r * .7, obstacle.y - 2); c.lineTo(obstacle.x - r * .7, obstacle.y - r * .7); c.moveTo(obstacle.x, obstacle.y + 4); c.lineTo(obstacle.x + r * .75, obstacle.y + 4); c.lineTo(obstacle.x + r * .75, obstacle.y - r * .45); c.stroke();
+    c.strokeStyle = '#8dd58e'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(obstacle.x - 1, obstacle.y - r + 4); c.lineTo(obstacle.x - 1, obstacle.y + r - 2); c.stroke(); return;
+  }
   if (obstacle.kind === 'tree') {
     c.fillStyle = 'rgba(25, 71, 34, .24)';
     c.beginPath(); c.ellipse(obstacle.x + 3, obstacle.y + 9, (obstacle.r ?? 20) + 5, (obstacle.r ?? 20) * .68, 0, 0, Math.PI * 2); c.fill();
     c.fillStyle = '#765238';
     c.beginPath(); c.arc(obstacle.x, obstacle.y + 3, 7, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#236a3a';
+    c.fillStyle = obstacle.biome === 'snow' ? '#b9d1d8' : obstacle.biome === 'desert' ? '#426b43' : '#236a3a';
     c.beginPath(); c.arc(obstacle.x, obstacle.y - 4, (obstacle.r ?? 20) + 3, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#348749';
+    c.fillStyle = obstacle.biome === 'snow' ? '#e8f2f5' : obstacle.biome === 'desert' ? '#6b9054' : '#348749';
     c.beginPath(); c.arc(obstacle.x - 5, obstacle.y - 8, (obstacle.r ?? 20) * .72, 0, Math.PI * 2); c.fill();
     c.fillStyle = 'rgba(190,232,125,.20)';
     c.beginPath(); c.arc(obstacle.x - 9, obstacle.y - 12, 6, 0, Math.PI * 2); c.fill();
@@ -621,7 +767,7 @@ function drawObstacle(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
   if (obstacle.kind === 'rock') {
     const r = obstacle.r ?? 13;
     c.fillStyle = 'rgba(23,62,34,.2)'; c.beginPath(); c.ellipse(obstacle.x + 3, obstacle.y + 6, r + 3, r * .72, 0, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#818c88'; c.beginPath(); c.moveTo(obstacle.x - r, obstacle.y + 2); c.lineTo(obstacle.x - r * .55, obstacle.y - r); c.lineTo(obstacle.x + r * .48, obstacle.y - r * .8); c.lineTo(obstacle.x + r, obstacle.y + 2); c.lineTo(obstacle.x + r * .42, obstacle.y + r * .6); c.lineTo(obstacle.x - r * .65, obstacle.y + r * .55); c.closePath(); c.fill();
+    c.fillStyle = obstacle.biome === 'snow' ? '#d9e7ec' : obstacle.biome === 'desert' ? '#b99e6d' : '#818c88'; c.beginPath(); c.moveTo(obstacle.x - r, obstacle.y + 2); c.lineTo(obstacle.x - r * .55, obstacle.y - r); c.lineTo(obstacle.x + r * .48, obstacle.y - r * .8); c.lineTo(obstacle.x + r, obstacle.y + 2); c.lineTo(obstacle.x + r * .42, obstacle.y + r * .6); c.lineTo(obstacle.x - r * .65, obstacle.y + r * .55); c.closePath(); c.fill();
     c.strokeStyle = 'rgba(255,255,255,.22)'; c.lineWidth = 2; c.stroke();
     return;
   }
@@ -727,8 +873,18 @@ function drawWall(c: CanvasRenderingContext2D, wall: Wall): void {
 }
 
 function drawBullet(c: CanvasRenderingContext2D, bullet: Bullet): void {
-  c.strokeStyle = '#fff4a1'; c.lineWidth = 2.5; c.beginPath(); c.moveTo(bullet.x - bullet.vx * .7, bullet.y - bullet.vy * .7); c.lineTo(bullet.x, bullet.y); c.stroke();
-  c.fillStyle = '#fff'; c.beginPath(); c.arc(bullet.x, bullet.y, 2.3, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = bullet.explosionRadius ? '#ffb85c' : '#fff4a1'; c.lineWidth = bullet.explosionRadius ? 3 : 2.5; c.beginPath(); c.moveTo(bullet.x - bullet.vx * .7, bullet.y - bullet.vy * .7); c.lineTo(bullet.x, bullet.y); c.stroke();
+  c.fillStyle = '#fff'; c.beginPath(); c.arc(bullet.x, bullet.y, bullet.explosionRadius ? 3 : 2.3, 0, Math.PI * 2); c.fill();
+}
+
+function drawExplosion(c: CanvasRenderingContext2D, explosion: Explosion): void {
+  const t = Math.max(0, Math.min(1, explosion.life / explosion.maxLife));
+  const r = explosion.radius * (1 - t * 0.48);
+  c.save(); c.globalAlpha = Math.min(0.86, t * 1.15);
+  const gradient = c.createRadialGradient(explosion.x, explosion.y, 4, explosion.x, explosion.y, r);
+  gradient.addColorStop(0, 'rgba(255,251,198,.95)'); gradient.addColorStop(.35, 'rgba(255,176,66,.78)'); gradient.addColorStop(1, 'rgba(237,75,37,0)');
+  c.fillStyle = gradient; c.beginPath(); c.arc(explosion.x, explosion.y, r, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = 'rgba(255,225,128,.9)'; c.lineWidth = 4 * t; c.beginPath(); c.arc(explosion.x, explosion.y, r * .78, 0, Math.PI * 2); c.stroke(); c.restore();
 }
 
 function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string): void {
@@ -798,7 +954,7 @@ function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void
 
 const minimapLegend = [
   { kind: 'chest', label: 'Chest', color: '#ffe16b' },
-  { kind: 'house', label: 'House', color: '#d68d55' },
+  { kind: 'building', label: 'Buildings', color: '#d68d55' },
   { kind: 'warehouse', label: 'Warehouse', color: '#a9b6bd' },
   { kind: 'tree', label: 'Tree', color: '#214b2d' },
   { kind: 'rock', label: 'Rock', color: '#e1e6df' },
@@ -808,6 +964,10 @@ const minimapLegend = [
   { kind: 'ruins', label: 'Ruins', color: '#b6a48b' },
   { kind: 'farm', label: 'Farm', color: '#c9d77a' },
   { kind: 'crate', label: 'Crate', color: '#aa723c' },
+  { kind: 'desert', label: 'Desert', color: '#d2b66e' },
+  { kind: 'snow', label: 'Snow', color: '#dcecf3' },
+  { kind: 'forest', label: 'Forest', color: '#34764a' },
+  { kind: 'wetlands', label: 'Wetlands', color: '#789e79' },
 ] as const;
 
 function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: string, width: number): void {
@@ -817,13 +977,19 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
   const y = 18;
   const mapBottom = y + mh;
   c.save();
-  c.fillStyle = 'rgba(15,31,22,.9)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 86, 9); c.fill();
-  c.fillStyle = '#7bb968'; c.fillRect(x, y, mw, mh);
+  c.fillStyle = 'rgba(15,31,22,.92)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 116, 9); c.fill();
+  c.fillStyle = '#147fa5'; c.fillRect(x, y, mw, mh);
+  c.fillStyle = '#70b957'; c.fillRect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H);
+  c.save(); c.beginPath(); c.rect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H); c.clip();
+  for (const biome of state.biomes ?? []) {
+    c.save(); c.translate(x + biome.x / WORLD_W * mw, y + biome.y / WORLD_H * mh); c.rotate(biome.rotation); c.fillStyle = biomePalette(biome.kind).minimap; c.beginPath(); c.ellipse(0, 0, biome.rx / WORLD_W * mw, biome.ry / WORLD_H * mh, 0, 0, Math.PI * 2); c.fill(); c.restore();
+  }
+  c.restore();
 
   // The minimap mirrors every static map feature with a color that matches the legend.
   // Rectangular structures store their top-left coordinates; nature props store their centers.
   for (const obstacle of state.obstacles ?? []) {
-    const rectLike = !['tree', 'rock', 'bush'].includes(obstacle.kind);
+    const rectLike = !['tree', 'rock', 'cactus', 'bush'].includes(obstacle.kind);
     const w = obstacle.w ?? 60;
     const h = obstacle.h ?? 60;
     const cx = obstacle.x + (rectLike ? w / 2 : 0);
@@ -837,18 +1003,21 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
       c.fillRect(mx - sw / 2, my - sh / 2, sw, sh);
       continue;
     }
-    const color = obstacle.kind === 'house' ? '#d68d55'
+    const color = obstacle.kind === 'building' ? (obstacle.buildingStyle === 'warehouse' || obstacle.buildingStyle === 'hangar' ? '#a9b6bd' : '#d68d55')
+      : obstacle.kind === 'house' ? '#d68d55'
       : obstacle.kind === 'warehouse' ? '#a9b6bd'
       : obstacle.kind === 'tower' ? '#e5dcff'
       : obstacle.kind === 'ruins' ? '#b6a48b'
       : obstacle.kind === 'crate' ? '#aa723c'
-      : obstacle.kind === 'tree' ? '#214b2d'
-      : obstacle.kind === 'rock' ? '#e1e6df'
+      : obstacle.kind === 'tree' ? (obstacle.biome === 'snow' ? '#e2eef3' : '#214b2d')
+      : obstacle.kind === 'cactus' ? '#3a884d'
+      : obstacle.kind === 'rock' ? (obstacle.biome === 'desert' ? '#b99e6d' : '#e1e6df')
       : '#43a857';
     c.fillStyle = color;
     if (rectLike) {
-      const size = obstacle.kind === 'warehouse' ? 3.1 : obstacle.kind === 'tower' ? 2.7 : 2.3;
-      c.fillRect(mx - size / 2, my - size / 2, size, size);
+      const size = obstacle.kind === 'warehouse' || obstacle.kind === 'building' ? 3.1 : obstacle.kind === 'tower' ? 2.7 : 2.3;
+      if (obstacle.kind === 'building') { c.fillRect(mx - Math.max(1.2, w / WORLD_W * mw / 2), my - Math.max(1.1, h / WORLD_H * mh / 2), Math.max(size, w / WORLD_W * mw), Math.max(size, h / WORLD_H * mh)); }
+      else c.fillRect(mx - size / 2, my - size / 2, size, size);
     } else {
       c.beginPath(); c.arc(mx, my, obstacle.kind === 'tree' ? 1.35 : 1.05, 0, Math.PI * 2); c.fill();
     }
@@ -868,7 +1037,7 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
     c.beginPath(); c.arc(mx, my, 1.35, 0, Math.PI * 2); c.fill();
   }
 
-  c.strokeStyle = 'rgba(245,247,225,.72)'; c.lineWidth = 1.5; c.strokeRect(x, y, mw, mh);
+  c.strokeStyle = 'rgba(245,247,225,.72)'; c.lineWidth = 1.5; c.strokeRect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H);
   c.strokeStyle = 'rgba(112,190,255,.95)'; c.lineWidth = 1.4;
   c.beginPath(); c.ellipse(x + state.storm.x / WORLD_W * mw, y + state.storm.y / WORLD_H * mh, state.storm.radius / WORLD_W * mw, state.storm.radius / WORLD_H * mh, 0, 0, Math.PI * 2); c.stroke();
   if (state.plane?.active) {
@@ -882,8 +1051,8 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
     c.beginPath(); c.arc(x + player.x / WORLD_W * mw, y + player.y / WORLD_H * mh, player.id === localId ? 3.5 : 2.4, 0, Math.PI * 2); c.fill();
   }
 
-  c.fillStyle = '#edf5e6'; c.font = 'bold 8px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP  •  LEGEND', x + 2, mapBottom + 5);
   const cols = 2;
+  c.fillStyle = '#edf5e6'; c.font = 'bold 8px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP  •  LEGEND', x + 2, mapBottom + 5);
   const colWidth = (mw - 12) / cols;
   const rowHeight = 10;
   minimapLegend.forEach((entry, index) => {
@@ -986,14 +1155,14 @@ function draw(state: GameState, playerId: string): void {
   ctx!.save();
   ctx!.translate(width / 2 - camX * zoom, height / 2 - camY * zoom);
   ctx!.scale(zoom, zoom);
-  drawGround(ctx!, camX, camY, width, height, zoom);
-  ctx!.save(); ctx!.strokeStyle = '#e3e7b2'; ctx!.lineWidth = 7; ctx!.strokeRect(0, 0, WORLD_W, WORLD_H); ctx!.restore();
+  drawGround(ctx!, state, camX, camY, width, height, zoom);
   drawStorm(ctx!, state.storm);
   for (const obstacle of state.obstacles ?? []) drawObstacle(ctx!, obstacle);
   for (const chest of state.chests ?? []) drawChest(ctx!, chest);
   for (const item of state.loot ?? []) drawLoot(ctx!, item, state.frame ?? 0);
   for (const wall of state.walls ?? []) drawWall(ctx!, wall);
   for (const bullet of state.bullets ?? []) drawBullet(ctx!, bullet);
+  for (const explosion of state.explosions ?? []) drawExplosion(ctx!, explosion);
   if (state.plane?.active) drawPlane(ctx!, state.plane);
   const sortedPlayers = Object.values(state.players ?? {}).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   for (const other of sortedPlayers) drawPlayer(ctx!, other, playerId);
@@ -1015,7 +1184,7 @@ function draw(state: GameState, playerId: string): void {
         const d = (player.x - item.x) ** 2 + (player.y - item.y) ** 2;
         if (d < nearestDistance) {
           nearestDistance = d;
-          const weaponItem = ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol'].includes(item.type);
+          const weaponItem = ['pistol', 'rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol', 'carbine', 'dmr', 'minigun', 'launcher', 'grenade', 'energy_blaster'].includes(item.type);
           nearby = weaponItem && (player.weapons ?? []).every((weapon) => weapon !== null)
             ? 'INVENTORY FULL  •  DROP A SLOT WITH G'
             : `PRESS E  PICK UP ${lootLabels[item.type] ?? item.type.toUpperCase()}`;
