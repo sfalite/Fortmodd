@@ -192,3 +192,12 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Damaged objects show an HP bar; destruction creates short-lived debris and selected structures drop wood, coins, or ammo.
 - Lakes and bushes remain non-destructible by design.
 - Added replicated debris state for multiplayer rendering. Rapier 2D remains excluded.
+
+
+## Dynamic events (v21)
+
+- **Supply drop:** a crate descends under a parachute after an on-map warning, then lands as a gold supply chest that spills several rewards when opened.
+- **Loot surge:** a marked area receives a cluster of bonus loot for a limited-time event.
+- **Loot convoy:** a moving supply truck with visual escorts crosses the island and drops small loot groups along its route.
+- **Localized weather:** a sandstorm appears in a desert biome or a snow squall in a snowy biome. These events animate on the map and temporarily slow movement inside the affected area without dealing damage.
+- Events are scheduled from the deterministic game simulation, appear on the minimap and display an event/timer HUD.

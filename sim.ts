@@ -48,7 +48,9 @@ type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'ca
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
 type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
-type Chest = { id: string; x: number; y: number };
+type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' };
+type DynamicEventKind = 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall';
+type DynamicEvent = { id: string; kind: DynamicEventKind; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type Player = {
@@ -75,6 +77,8 @@ type FortmoddState = {
   bullets: Bullet[];
   explosions: Explosion[];
   debris: Debris[];
+  dynamicEvent: DynamicEvent | null;
+  nextDynamicEventFrame: number;
   storm: { x: number; y: number; radius: number };
   plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   nextEntityId: number;
@@ -815,6 +819,8 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.bullets = [];
   state.explosions = [];
   state.debris = [];
+  state.dynamicEvent = null;
+  state.nextDynamicEventFrame = 900 + Math.floor(ctx.rng() * 600);
   state.nextEntityId = 1;
   state.storm = { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 };
   state.plane = { active: true, x: LAND_MARGIN + 80, y: LAND_MARGIN + 150, angle: Math.atan2(WORLD_H - LAND_MARGIN - 150 - (LAND_MARGIN + 150), WORLD_W - 2 * (LAND_MARGIN + 80)), frame: 0 };
@@ -859,6 +865,144 @@ function activeWeapon(player: Player): WeaponStack | null {
 
 function spawnLoot(state: FortmoddState, x: number, y: number, type: Loot['type'], amount = 1): void {
   state.loot.push({ id: makeId(state, 'loot'), x, y, type, amount });
+}
+
+function findDynamicEventPoint(state: FortmoddState, ctx: any): { x: number; y: number } {
+  for (let attempt = 0; attempt < 140; attempt += 1) {
+    const x = LAND_MARGIN + 100 + ctx.rng() * (WORLD_W - 2 * (LAND_MARGIN + 100));
+    const y = LAND_MARGIN + 100 + ctx.rng() * (WORLD_H - 2 * (LAND_MARGIN + 100));
+    if (state.obstacles.some((obstacle) => obstacleBlocksPoint(obstacle, x, y, 54))) continue;
+    if (state.walls.some((wall) => circleTouchesRect(x, y, 54, wall))) continue;
+    if (state.chests.some((chest) => distanceSquared(x, y, chest.x, chest.y) < 145 * 145)) continue;
+    return { x, y };
+  }
+  return { x: WORLD_W / 2, y: WORLD_H / 2 };
+}
+
+function findEventPointInBiome(state: FortmoddState, ctx: any, kind: 'desert' | 'snow'): { x: number; y: number } {
+  const regions = state.biomes.filter((biome) => biome.kind === kind);
+  for (let attempt = 0; attempt < 70 && regions.length > 0; attempt += 1) {
+    const region = regions[Math.floor(ctx.rng() * regions.length)];
+    const angle = ctx.rng() * TWO_PI;
+    const radial = Math.sqrt(ctx.rng());
+    const localX = Math.cos(angle) * region.rx * radial * 0.78;
+    const localY = Math.sin(angle) * region.ry * radial * 0.78;
+    const cos = Math.cos(region.rotation);
+    const sin = Math.sin(region.rotation);
+    const x = clamp(region.x + localX * cos - localY * sin, LAND_MARGIN + 100, WORLD_W - LAND_MARGIN - 100);
+    const y = clamp(region.y + localX * sin + localY * cos, LAND_MARGIN + 100, WORLD_H - LAND_MARGIN - 100);
+    if (state.obstacles.some((obstacle) => obstacleBlocksPoint(obstacle, x, y, 54))) continue;
+    if (state.walls.some((wall) => circleTouchesRect(x, y, 54, wall))) continue;
+    if (state.chests.some((chest) => distanceSquared(x, y, chest.x, chest.y) < 145 * 145)) continue;
+    return { x, y };
+  }
+  return findDynamicEventPoint(state, ctx);
+}
+
+function randomEventLootType(ctx: any): Loot['type'] {
+  const choices: Loot['type'][] = [
+    'rifle', 'carbine', 'shotgun', 'smg', 'sniper', 'dmr', 'burst', 'heavy_pistol',
+    'minigun', 'launcher', 'energy_blaster', 'shield', 'big_shield', 'medkit',
+    'health_pack', 'wood', 'ammo_box', 'speed_boost', 'storm_guard', 'coin', 'magnet',
+  ];
+  return choices[Math.floor(ctx.rng() * choices.length)];
+}
+
+function spawnEventLoot(state: FortmoddState, ctx: any, centerX: number, centerY: number, count: number, radius: number): void {
+  for (let index = 0; index < count; index += 1) {
+    let x = centerX;
+    let y = centerY;
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const angle = ctx.rng() * TWO_PI;
+      const distance = Math.sqrt(ctx.rng()) * radius;
+      const candidateX = clamp(centerX + Math.cos(angle) * distance, LAND_MARGIN + 24, WORLD_W - LAND_MARGIN - 24);
+      const candidateY = clamp(centerY + Math.sin(angle) * distance, LAND_MARGIN + 24, WORLD_H - LAND_MARGIN - 24);
+      if (!state.obstacles.some((obstacle) => obstacleBlocksPoint(obstacle, candidateX, candidateY, 12))) {
+        x = candidateX;
+        y = candidateY;
+        break;
+      }
+    }
+    const type = randomEventLootType(ctx);
+    const amount = type === 'shield' ? 35 : type === 'medkit' ? 45 : type === 'wood' ? 45 : type === 'coin' ? 4 + Math.floor(ctx.rng() * 10) : type === 'ammo_box' ? 60 : type === 'health_pack' ? 60 : type === 'big_shield' ? 50 : type === 'storm_guard' ? 1 : 1;
+    const weaponAmmo = isWeaponType(type) ? startingWeaponAmmo(type) : undefined;
+    state.loot.push({ id: makeId(state, 'event_loot'), x, y, type, amount, ...(weaponAmmo ?? {}) });
+  }
+}
+
+function startDynamicEvent(state: FortmoddState, ctx: any): void {
+  let point = findDynamicEventPoint(state, ctx);
+  const roll = ctx.rng();
+  let kind: DynamicEventKind;
+  let radius = 210;
+  let duration = 600;
+  let phase: DynamicEvent['phase'] = 'active';
+  let landFrame = state.roundFrame;
+  let endX: number | undefined;
+  let endY: number | undefined;
+  let lastLootFrame: number | undefined;
+  if (roll < 0.34) {
+    kind = 'supply_drop';
+    radius = 120;
+    duration = 1000;
+    phase = 'incoming';
+    landFrame = state.roundFrame + 200; // 10-second approach with a visible parachute marker.
+  } else if (roll < 0.60) {
+    kind = 'loot_surge';
+    radius = 220;
+    duration = 700;
+    spawnEventLoot(state, ctx, point.x, point.y, 9, radius);
+  } else if (roll < 0.80) {
+    kind = 'loot_convoy';
+    radius = 110;
+    duration = 1200; // 60 seconds from one side of the island to the other.
+    phase = 'active';
+    const reverse = ctx.rng() < 0.5;
+    const routeY = LAND_MARGIN + 140 + ctx.rng() * (WORLD_H - 2 * (LAND_MARGIN + 140));
+    const routeEndY = clamp(routeY + (ctx.rng() - 0.5) * 1000, LAND_MARGIN + 140, WORLD_H - LAND_MARGIN - 140);
+    point = { x: reverse ? WORLD_W - LAND_MARGIN - 90 : LAND_MARGIN + 90, y: routeY };
+    endX = reverse ? LAND_MARGIN + 90 : WORLD_W - LAND_MARGIN - 90;
+    endY = routeEndY;
+    lastLootFrame = state.roundFrame - 110;
+  } else {
+    const desiredBiome = ctx.rng() < 0.5 ? 'desert' : 'snow';
+    point = findEventPointInBiome(state, ctx, desiredBiome);
+    kind = desiredBiome === 'snow' ? 'snowfall' : 'sandstorm';
+    radius = 760;
+    duration = 760;
+  }
+  state.dynamicEvent = {
+    id: makeId(state, 'event'), kind, x: point.x, y: point.y, radius,
+    startFrame: state.roundFrame, landFrame, endFrame: (kind === 'supply_drop' ? landFrame : state.roundFrame) + duration,
+    phase, ...(endX === undefined ? {} : { endX }), ...(endY === undefined ? {} : { endY }), ...(lastLootFrame === undefined ? {} : { lastLootFrame }),
+  };
+}
+
+function updateDynamicEvent(state: FortmoddState, ctx: any): void {
+  if (state.dynamicEvent) {
+    const event = state.dynamicEvent;
+    if (event.kind === 'loot_convoy') {
+      const progress = clamp((state.roundFrame - event.startFrame) / Math.max(1, event.endFrame - event.startFrame), 0, 1);
+      const convoyX = event.x + ((event.endX ?? event.x) - event.x) * progress;
+      const convoyY = event.y + ((event.endY ?? event.y) - event.y) * progress;
+      if (state.roundFrame - (event.lastLootFrame ?? event.startFrame) >= 150) {
+        spawnEventLoot(state, ctx, convoyX, convoyY, 2, 66);
+        event.lastLootFrame = state.roundFrame;
+      }
+    }
+    if (event.kind === 'supply_drop' && event.phase === 'incoming' && state.roundFrame >= event.landFrame) {
+      event.phase = 'active';
+      event.endFrame = state.roundFrame + 800;
+      event.chestId = makeId(state, 'supply_chest');
+      state.chests.push({ id: event.chestId, x: event.x, y: event.y, kind: 'supply' });
+    }
+    if (state.roundFrame >= event.endFrame) {
+      state.dynamicEvent = null;
+      state.nextDynamicEventFrame = state.roundFrame + 1000 + Math.floor(ctx.rng() * 800);
+    }
+    return;
+  }
+  if (state.roundFrame >= state.nextDynamicEventFrame) startDynamicEvent(state, ctx);
 }
 
 function isWeaponType(type: Loot['type']): type is WeaponType {
@@ -1025,20 +1169,27 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
 
   if (nearestChestIndex >= 0 && nearestChestDist <= nearestLootDist) {
     const chest = state.chests.splice(nearestChestIndex, 1)[0];
-    const choices: Array<Loot['type']> = ['rifle', 'carbine', 'shotgun', 'smg', 'sniper', 'dmr', 'burst', 'heavy_pistol', 'minigun', 'launcher', 'grenade', 'energy_blaster', 'shield', 'big_shield', 'medkit', 'health_pack', 'wood', 'ammo', 'ammo_box', 'speed_boost', 'storm_guard', 'coin', 'magnet'];
-    const type = choices[Math.floor(ctx.rng() * choices.length)];
-    const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : type === 'coin' ? 3 + Math.floor(ctx.rng() * 8) : type === 'ammo_box' ? 45 : type === 'health_pack' ? 60 : type === 'big_shield' ? 50 : 1;
-    const weaponAmmo = isWeaponType(type) ? startingWeaponAmmo(type) : undefined;
-    const item: Loot = {
-      id: makeId(state, 'loot'),
-      x: chest.x + (ctx.rng() - 0.5) * 16,
-      y: chest.y + (ctx.rng() - 0.5) * 16,
-      type,
-      amount,
-      ...(weaponAmmo ?? {}),
-    };
-    // Every chest reward appears on the floor. Players and bots need a separate interaction to collect it.
-    state.loot.push(item);
+    if (chest.kind === 'supply') {
+      // Supply drops are rare dynamic events and spill several rewards onto the ground.
+      spawnEventLoot(state, ctx, chest.x, chest.y, 5, 76);
+      if (state.dynamicEvent?.kind === 'supply_drop' && state.dynamicEvent.chestId === chest.id) {
+        state.dynamicEvent.endFrame = Math.min(state.dynamicEvent.endFrame, state.roundFrame + 60);
+      }
+    } else {
+      const type = randomEventLootType(ctx);
+      const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'coin' ? 3 + Math.floor(ctx.rng() * 8) : type === 'ammo_box' ? 45 : type === 'health_pack' ? 60 : type === 'big_shield' ? 50 : 1;
+      const weaponAmmo = isWeaponType(type) ? startingWeaponAmmo(type) : undefined;
+      const item: Loot = {
+        id: makeId(state, 'loot'),
+        x: chest.x + (ctx.rng() - 0.5) * 16,
+        y: chest.y + (ctx.rng() - 0.5) * 16,
+        type,
+        amount,
+        ...(weaponAmmo ?? {}),
+      };
+      // Every chest reward appears on the floor. Players and bots need a separate interaction to collect it.
+      state.loot.push(item);
+    }
     return;
   }
 
@@ -1363,7 +1514,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '19',
+  version: '21',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -1389,6 +1540,8 @@ export default defineSim({
       bullets: [],
       explosions: [],
       debris: [],
+      dynamicEvent: null,
+      nextDynamicEventFrame: 1200,
       storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 },
       plane: { active: false, x: LAND_MARGIN + 80, y: LAND_MARGIN + 150, angle: Math.atan2(WORLD_H - LAND_MARGIN - 150 - (LAND_MARGIN + 150), WORLD_W - 2 * (LAND_MARGIN + 80)), frame: 0 },
       nextEntityId: 1,
@@ -1503,6 +1656,7 @@ export default defineSim({
 
     state.roundFrame = ctx.frame - state.phaseFrame;
     updatePlane(state);
+    updateDynamicEvent(state, ctx);
     updateBotInputs(state, ctx);
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
     state.storm.radius = state.roundFrame < ROUND_DURATION_FRAMES
@@ -1599,7 +1753,11 @@ export default defineSim({
 
       const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
       if (moveLength > 0.01) {
-        const movementSpeed = player.speedBoostFrames > 0 ? 10.2 : 7.2;
+        let movementSpeed = player.speedBoostFrames > 0 ? 10.2 : 7.2;
+        const weather = state.dynamicEvent;
+        if (weather && (weather.kind === 'sandstorm' || weather.kind === 'snowfall') && distanceSquared(player.x, player.y, weather.x, weather.y) <= weather.radius * weather.radius) {
+          movementSpeed *= weather.kind === 'sandstorm' ? 0.82 : 0.90;
+        }
         const dx = (player.moveX / Math.max(1, moveLength)) * movementSpeed;
         const dy = (player.moveY / Math.max(1, moveLength)) * movementSpeed;
         const nextX = player.x + dx;
