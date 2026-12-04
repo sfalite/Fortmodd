@@ -1,7 +1,6 @@
-# Fortmodd v26 — Planck Physics Integration
+# Fortmodd v27 — Rapier 2D Physics Integration
 
-
-**Build v0.26 — SDK-integrated Planck physics pilot for active on-foot player collisions, on top of the v25 Big World Update.**
+**Build v0.27 — deterministic Rapier 2D through the modd.io SDK, extending physics from the v26 player-only pilot to actors, vehicles, solid map geometry, buildable walls and pickup sensors.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
@@ -11,7 +10,7 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 - A main menu that lists Fortmodd rooms in modd.io's available regions (North America, South America, Europe, and Asia), with quick-join, join-region, create-region-server, refresh, and in-game server switching.
 - A waiting screen displays **WAITING FOR PLAYERS...**. Two named bots, **Starta** and **Bothan**, join rooms with one or two human players and are removed when three or more human players are connected.
 - Multiplayer movement and mouse aiming through modd.io's deterministic simulation. The character and weapon point toward the mouse, and `predict: 'world'` remains enabled so local shots and hits feel immediate.
-- **Planck physics pilot:** the built-in modd.io SDK Planck driver now simulates circular collisions between active on-foot players. Map/building collision checks, vehicle movement, NPC movement, and parachute movement remain on their existing deterministic rules for this first stage.
+- **Rapier 2D physics:** the deterministic modd.io SDK driver now simulates player/NPC collisions, vehicle movement and actor pushing, with solid colliders for buildings, trees, rocks, lakes, player-built walls and map boundaries. Loot and chests get non-blocking pickup sensors. The existing `predict: 'world'` mode is retained.
 - Expanded weapon roster: pistol, heavy pistol, assault rifle, carbine, SMG, burst rifle, marksman rifle, sniper rifle, shotgun, minigun, grenade launcher, grenade, and energy blaster. Each has its own magazine, damage, firing interval, projectile speed, spread, and reload time. Explosive items create visible blast effects and use a dedicated synthetic game SFX.
 - Starta and Bothan attack any nearby living opponent, including each other, so they do not automatically team up against humans.
 - Health and shield, large shields, health packs, ammo boxes, wood, coins, temporary speed boosts, storm protection, a loot magnet, new weapon drops, grenade/blast effects, pickup audio, a shrinking storm, and wooden-wall building.
@@ -26,13 +25,15 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 This is still a playable foundation rather than a full Fortnite feature set: it has an arcade plane-and-parachute drop, but no full building editor or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
 
 
-## Planck integration (v26)
+## Rapier 2D integration (v27)
 
-- Uses `@moddio/sim/planck`; the project does not vendor a large local physics folder or add a separate Planck npm dependency.
-- Creates one dynamic circle body per player, using a 32-pixel-to-1-meter scale. Active on-foot player bodies collide through Planck; bodies are disabled while eliminated, respawning, inside vehicles, on the plane, parachuting, or while the round is not active.
-- The SDK physics driver is configured to canonicalize every 100 frames, as Planck contact/broad-phase history may not restore bit-for-bit. The existing `predict: 'world'` setting is retained.
-- This is the first integration step, not a full conversion of all map objects to rigid bodies. Buildings, terrain, vehicles, NPCs, and projectiles still use the prior game rules.
-- **Validation status:** source-level checks only in this archive; a real `moddio test` and two-player `moddio dev` test are still required after importing into your SDK setup.
+- Uses the official modd.io SDK physics adapter, `@moddio/sim/rapier`, and the deterministic compatibility build `@dimforge/rapier2d-deterministic-compat` pinned in `npm/package.json`. The compatibility build embeds its WASM payload in the JavaScript distribution, so no giant `dist`/WASM folder is manually copied into the repository.
+- Uses a scale of 32 game pixels per Rapier world unit and a fixed 1/20-second physics timestep. The existing `predict: 'world'` networking mode remains unchanged.
+- **Dynamic bodies:** active players and NPCs use circles; cars, trucks, buses and boats use oriented box colliders and respond to the physics world. Players riding in a vehicle follow its body rather than receiving a duplicate player collider.
+- **Static colliders:** building-wall segments preserve doors/interior passages and refresh when destructible segments change; trees, rocks, cactus, lakes, farms, crates, landmarks, placed wooden walls and map/land boundaries have matching shapes and collision groups. Bushes remain traversable. Boats are filtered so they can cross the coastline and do not collide with land-only boundaries.
+- **Pickup sensors:** ground loot and chests have non-blocking Rapier sensor bodies. Existing proximity/line-of-sight rules remain responsible for the pickup interaction itself. Parachute motion, bullets/hit resolution, explosions, debris and purely visual effects keep their existing simulation logic in this version rather than receiving solid rigid bodies; this avoids duplicating the projectile and visual-effects systems during the first full-world physics conversion.
+- Entity body handles are stored as numeric IDs in simulation state. Bodies are created in stable entity-ID order; removed/dead entities are cleaned from the physics world. Physics actors are paused/removed during waiting, countdown, elimination, respawn, the plane and parachute states as appropriate.
+- **Validation status:** a local TypeScript parser/syntax check with temporary declarations passed, the package JSON files parse, and the ZIP archive is checked for integrity. The official `npx moddio test`, cross-engine determinism checks, and a real two-client room test have not been run in this environment and must be performed after importing the ZIP into the modd.io SDK setup.
 
 ## Big World Update (v25)
 
@@ -45,7 +46,7 @@ This is still a playable foundation rather than a full Fortnite feature set: it 
 - **Advanced destruction:** direct hits can break individual exterior or interior building wall segments so gaps are opened; buildings still have overall structural integrity. Destroyed trees leave a temporary fallen trunk, while other destruction keeps distinct debris and loot.
 - **F3 diagnostics:** shows FPS, ping, simulation rate, render time, visible/total entity counts and renderer correction counts/distances. This helps collect evidence for multiplayer jitter without changing `predict: 'world'`.
 
-The main simulation still uses `predict: 'world'`. Viewport culling is visual only; off-screen entities continue to exist and simulate on the server. The v26 archive has not been tested in a live modd.io multiplayer room. Verify player pushing/collision, obstacle blocking, vehicle entry/exit, respawns, and synchronization with two test clients after import.
+The main simulation still uses `predict: 'world'`. Viewport culling is visual only; off-screen entities continue to exist and simulate on the server. The v27 archive has not been tested in a live modd.io multiplayer room. Verify player/NPC pushing, obstacle blocking, vehicle collisions, entry/exit, respawns, and synchronization with two test clients after import.
 
 
 ## Controls
@@ -68,6 +69,9 @@ Fortmodd/
   server.ts
   tsconfig.json
   package.json
+  npm/
+    package.json
+    package-lock.json
   README.md
   assets/
     fire_pistol.mp3

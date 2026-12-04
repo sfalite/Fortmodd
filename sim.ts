@@ -1,10 +1,30 @@
 import { defineSim } from '@moddio/sim';
-import { planck, pl } from '@moddio/sim/planck';
+import RAPIER from '@dimforge/rapier2d-deterministic-compat';
+import { rapier } from '@moddio/sim/rapier';
 
 const WORLD_W = 6000;
 const WORLD_H = 4500;
 const PLAYER_R = 13;
-const PHYSICS_SCALE = 32; // Planck works in meters; game coordinates are pixels.
+const PHYSICS_SCALE = 32; // 32 pixels = 1 Rapier world unit.
+const PHYS_GROUP_PLAYER = 1 << 0;
+const PHYS_GROUP_NPC = 1 << 1;
+const PHYS_GROUP_LAND_VEHICLE = 1 << 2;
+const PHYS_GROUP_BOAT = 1 << 3;
+const PHYS_GROUP_BUILDING = 1 << 4;
+const PHYS_GROUP_NATURE = 1 << 5;
+const PHYS_GROUP_LOW_OBSTACLE = 1 << 6;
+const PHYS_GROUP_LAKE = 1 << 7;
+const PHYS_GROUP_LAND_BORDER = 1 << 8;
+const PHYS_GROUP_WORLD_BORDER = 1 << 9;
+const PHYS_GROUP_PICKUP = 1 << 10;
+const PHYS_GROUP_PROJECTILE = 1 << 11;
+const PHYS_GROUP_ACTORS = PHYS_GROUP_PLAYER | PHYS_GROUP_NPC | PHYS_GROUP_LAND_VEHICLE | PHYS_GROUP_BOAT;
+const PHYS_FILTER_PLAYER = PHYS_GROUP_ACTORS | PHYS_GROUP_BUILDING | PHYS_GROUP_NATURE | PHYS_GROUP_LOW_OBSTACLE | PHYS_GROUP_LAKE | PHYS_GROUP_LAND_BORDER | PHYS_GROUP_WORLD_BORDER | PHYS_GROUP_PICKUP | PHYS_GROUP_PROJECTILE;
+const PHYS_FILTER_LAND_VEHICLE = PHYS_FILTER_PLAYER;
+const PHYS_FILTER_BOAT = PHYS_GROUP_ACTORS | PHYS_GROUP_BUILDING | PHYS_GROUP_WORLD_BORDER | PHYS_GROUP_PICKUP | PHYS_GROUP_PROJECTILE;
+const PHYS_FILTER_LAND_SOLIDS = PHYS_GROUP_PLAYER | PHYS_GROUP_NPC | PHYS_GROUP_LAND_VEHICLE | PHYS_GROUP_PROJECTILE;
+const PHYS_FILTER_BUILDING = PHYS_GROUP_ACTORS | PHYS_GROUP_PROJECTILE;
+const PHYS_FILTER_PICKUP = PHYS_GROUP_ACTORS;
 const LAND_MARGIN = 260; // the outer coastline is ocean; players stay safely on land.
 const BUILD_SIZE = 48;
 const WALL_WOOD_COST = 10;
@@ -46,22 +66,22 @@ type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number;
 type BuildingSize = 'small' | 'medium' | 'large' | 'giant';
 type BuildingStyle = 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker';
 type Rect = { x: number; y: number; w: number; h: number };
-type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: BuildingSize; buildingStyle?: BuildingStyle; hp?: number; maxHp?: number; partHp?: number[]; partMaxHp?: number[]; destroyedParts?: number[] };
-type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
+type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: BuildingSize; buildingStyle?: BuildingStyle; hp?: number; maxHp?: number; partHp?: number[]; partMaxHp?: number[]; destroyedParts?: number[]; physicsBody?: number | null; physicsShapeKey?: string };
+type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number; physicsBody?: number | null };
 type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type LootRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
-type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; rarity?: LootRarity; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
-type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' };
+type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; rarity?: LootRarity; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number; physicsBody?: number | null };
+type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply'; physicsBody?: number | null };
 type DynamicEventKind = 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog';
 type DynamicEvent = { id: string; kind: DynamicEventKind; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
 type POIKind = 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield';
 type PointOfInterest = { id: string; name: string; kind: POIKind; x: number; y: number; radius: number };
 type VehicleKind = 'car' | 'truck' | 'bus' | 'boat';
-type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[] };
+type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[]; physicsBody?: number | null };
 type NPCKind = 'guard' | 'scout' | 'merchant';
-type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number };
+type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number; physicsBody?: number | null };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type Player = {
   id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
@@ -96,6 +116,7 @@ type FortmoddState = {
   storm: { x: number; y: number; radius: number };
   plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   nextEntityId: number;
+  physicsBoundaryBodies: number[];
   frame: number;
   roundFrame: number;
   round: number;
@@ -318,8 +339,8 @@ function positionBlocked(
     if (circleTouchesRect(x, y, radius, wall)) return true;
   }
 
-  // Planck handles living on-foot player-to-player collisions. Other checks still use this
-  // deterministic point test so spawning, parachutes, NPCs, and vehicles keep their old rules.
+  // Rapier resolves active actor-to-actor collisions during play. This deterministic point test
+  // remains for safe spawn, parachute landing, NPC navigation, and vehicle entry/exit checks.
   if (!ignorePlayerCollisions) {
     const orderedPlayerIds = playerIds ?? Object.keys(state.players).sort();
     for (const id of orderedPlayerIds) {
@@ -332,67 +353,312 @@ function positionBlocked(
   return false;
 }
 
-function destroyPlayerPhysicsBody(player: Player | undefined, world: any): void {
-  if (!player || player.physicsBody === null) return;
-  const body = world.bodyOf(player.physicsBody);
-  if (body) world.destroyBody(body);
-  player.physicsBody = null;
+function rapierCollisionGroups(membership: number, filter: number): number {
+  return ((membership & 0xffff) << 16) | (filter & 0xffff);
 }
 
-function createPlayerPhysicsBody(player: Player, world: any): any {
-  if (player.physicsBody !== null) {
-    const existing = world.bodyOf(player.physicsBody);
-    if (existing) return existing;
+function compareEntityIds(a: { id: string }, b: { id: string }): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function getRigidBody(world: any, handle: number | null | undefined): any {
+  if (handle === null || handle === undefined) return null;
+  return world.getRigidBody(handle) ?? null;
+}
+
+function removeRigidBody(world: any, handle: number | null | undefined): void {
+  if (handle === null || handle === undefined) return;
+  const body = getRigidBody(world, handle);
+  if (body) world.removeRigidBody(body);
+}
+
+function destroyEntityPhysicsBody(entity: { physicsBody?: number | null }, world: any): void {
+  if (!entity || entity.physicsBody === null || entity.physicsBody === undefined) return;
+  removeRigidBody(world, entity.physicsBody);
+  entity.physicsBody = null;
+}
+
+function destroyPlayerPhysicsBody(player: Player | undefined, world: any): void {
+  if (!player) return;
+  destroyEntityPhysicsBody(player, world);
+}
+
+function syncBodyPosition(body: any, x: number, y: number, clearVelocity = false): void {
+  if (!body) return;
+  const position = body.translation();
+  const currentX = position.x * PHYSICS_SCALE;
+  const currentY = position.y * PHYSICS_SCALE;
+  // State changes greater than one pixel represent a teleport/respawn, not normal simulation drift.
+  if (Math.abs(currentX - x) > 1 || Math.abs(currentY - y) > 1) {
+    body.setTranslation({ x: x / PHYSICS_SCALE, y: y / PHYSICS_SCALE }, true);
+    if (clearVelocity) body.setLinvel({ x: 0, y: 0 }, true);
   }
-  const body = world.createBody({
-    type: 'dynamic',
-    position: pl.Vec2(player.x / PHYSICS_SCALE, player.y / PHYSICS_SCALE),
-    fixedRotation: true,
-  });
-  body.createFixture(pl.Circle(PLAYER_R / PHYSICS_SCALE), {
-    density: 1,
-    friction: 0,
-    restitution: 0,
-  });
-  player.physicsBody = world.idOf(body);
+}
+
+function attachBoxCollider(world: any, body: any, halfWidth: number, halfHeight: number, offsetX: number, offsetY: number, membership: number, filter: number, sensor = false, friction = 0.1, restitution = 0): void {
+  const desc = RAPIER.ColliderDesc.cuboid(
+    Math.max(0.01, halfWidth / PHYSICS_SCALE),
+    Math.max(0.01, halfHeight / PHYSICS_SCALE),
+  ).setTranslation(offsetX / PHYSICS_SCALE, offsetY / PHYSICS_SCALE);
+  desc.setFriction(friction).setRestitution(restitution).setCollisionGroups(rapierCollisionGroups(membership, filter));
+  if (sensor) desc.setSensor(true);
+  world.createCollider(desc, body);
+}
+
+function attachCircleCollider(world: any, body: any, radius: number, membership: number, filter: number, sensor = false, friction = 0.1, restitution = 0, density = 1): void {
+  const desc = RAPIER.ColliderDesc.ball(Math.max(0.01, radius / PHYSICS_SCALE))
+    .setFriction(friction)
+    .setRestitution(restitution)
+    .setCollisionGroups(rapierCollisionGroups(membership, filter));
+  // Density is meaningful for dynamic bodies; sensors attached to fixed bodies need no mass.
+  if (density > 0) desc.setDensity(density);
+  if (sensor) desc.setSensor(true);
+  world.createCollider(desc, body);
+}
+
+function createDynamicCircleBody(world: any, x: number, y: number, radius: number, membership: number, filter: number, density: number, damping = 0.1, lockRotation = true): any {
+  let desc = RAPIER.RigidBodyDesc.dynamic()
+    .setTranslation(x / PHYSICS_SCALE, y / PHYSICS_SCALE)
+    .setLinearDamping(damping);
+  if (lockRotation) desc = desc.lockRotations();
+  const body = world.createRigidBody(desc);
+  attachCircleCollider(world, body, radius, membership, filter, false, 0.05, 0, density);
   return body;
 }
 
-function stepPlayerPhysics(state: FortmoddState, ctx: any, playerIds: string[]): void {
-  const world = ctx.physics;
-  const previous: Record<string, { x: number; y: number }> = {};
-  const activeById: Record<string, boolean> = {};
+function createStaticBody(world: any, x: number, y: number): any {
+  return world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x / PHYSICS_SCALE, y / PHYSICS_SCALE));
+}
 
-  // Body creation follows sorted player IDs, making handle allocation stable in every sim.
+function ensurePlayerPhysicsBody(player: Player, world: any): any {
+  let body = getRigidBody(world, player.physicsBody);
+  if (body) {
+    syncBodyPosition(body, player.x, player.y, true);
+    return body;
+  }
+  body = createDynamicCircleBody(
+    world, player.x, player.y, PLAYER_R,
+    PHYS_GROUP_PLAYER, PHYS_FILTER_PLAYER, 1, 0.08, true,
+  );
+  player.physicsBody = body.handle;
+  return body;
+}
+
+function ensureNPCPhysicsBody(npc: NPC, world: any): any {
+  let body = getRigidBody(world, npc.physicsBody);
+  if (body) {
+    syncBodyPosition(body, npc.x, npc.y, true);
+    return body;
+  }
+  body = createDynamicCircleBody(
+    world, npc.x, npc.y, npc.kind === 'merchant' ? 10.5 : 9.5,
+    PHYS_GROUP_NPC, PHYS_FILTER_PLAYER, 0.75, 1.25, true,
+  );
+  npc.physicsBody = body.handle;
+  return body;
+}
+
+function vehiclePhysicsHalfExtents(vehicle: Vehicle): { x: number; y: number } {
+  if (vehicle.kind === 'bus') return { x: 30, y: 16 };
+  if (vehicle.kind === 'truck') return { x: 27, y: 14 };
+  if (vehicle.kind === 'boat') return { x: 26, y: 13 };
+  return { x: 22, y: 11 };
+}
+
+function ensureVehiclePhysicsBody(vehicle: Vehicle, world: any): any {
+  let body = getRigidBody(world, vehicle.physicsBody);
+  if (body) {
+    syncBodyPosition(body, vehicle.x, vehicle.y, true);
+    return body;
+  }
+  const half = vehiclePhysicsHalfExtents(vehicle);
+  const membership = vehicle.kind === 'boat' ? PHYS_GROUP_BOAT : PHYS_GROUP_LAND_VEHICLE;
+  const filter = vehicle.kind === 'boat' ? PHYS_FILTER_BOAT : PHYS_FILTER_LAND_VEHICLE;
+  const desc = RAPIER.RigidBodyDesc.dynamic()
+    .setTranslation(vehicle.x / PHYSICS_SCALE, vehicle.y / PHYSICS_SCALE)
+    .setRotation(vehicle.angle)
+    .setLinearDamping(0.12)
+    .setAngularDamping(0.65);
+  body = world.createRigidBody(desc);
+  attachBoxCollider(world, body, half.x, half.y, 0, 0, membership, filter, false, 0.28, 0.025);
+  vehicle.physicsBody = body.handle;
+  return body;
+}
+
+function obstaclePhysicsGroup(obstacle: Obstacle): { membership: number; filter: number } | null {
+  if (obstacle.kind === 'bush') return null; // Bushes are intentionally traversable.
+  if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
+    return { membership: PHYS_GROUP_NATURE, filter: PHYS_FILTER_LAND_SOLIDS };
+  }
+  if (obstacle.kind === 'lake') {
+    return { membership: PHYS_GROUP_LAKE, filter: PHYS_FILTER_LAND_SOLIDS };
+  }
+  if (obstacle.kind === 'farm' || obstacle.kind === 'crate') {
+    return { membership: PHYS_GROUP_LOW_OBSTACLE, filter: PHYS_FILTER_LAND_SOLIDS };
+  }
+  return { membership: PHYS_GROUP_BUILDING, filter: PHYS_FILTER_BUILDING };
+}
+
+function obstaclePhysicsShapeKey(obstacle: Obstacle): string {
+  const destroyed = [...(obstacle.destroyedParts ?? [])].sort((a, b) => a - b).join(',');
+  return [obstacle.kind, obstacle.x, obstacle.y, obstacle.w ?? '', obstacle.h ?? '', obstacle.r ?? '', obstacle.buildingSize ?? '', obstacle.buildingStyle ?? '', destroyed].join('|');
+}
+
+function ensureObstaclePhysicsBody(obstacle: Obstacle, world: any): void {
+  const groups = obstaclePhysicsGroup(obstacle);
+  const key = obstaclePhysicsShapeKey(obstacle);
+  const existing = getRigidBody(world, obstacle.physicsBody);
+  if (!groups) {
+    if (existing || obstacle.physicsBody !== null && obstacle.physicsBody !== undefined) destroyEntityPhysicsBody(obstacle, world);
+    obstacle.physicsShapeKey = key;
+    return;
+  }
+  if (existing && obstacle.physicsShapeKey === key) return;
+  if (obstacle.physicsBody !== null && obstacle.physicsBody !== undefined) destroyEntityPhysicsBody(obstacle, world);
+
+  if (obstacle.kind === 'building') {
+    const body = createStaticBody(world, obstacle.x, obstacle.y);
+    for (const rect of buildingWallRects(obstacle)) {
+      attachBoxCollider(
+        world, body, rect.w / 2, rect.h / 2,
+        rect.x + rect.w / 2 - obstacle.x,
+        rect.y + rect.h / 2 - obstacle.y,
+        groups.membership, groups.filter, false, 0.25, 0,
+      );
+    }
+    obstacle.physicsBody = body.handle;
+  } else if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
+    const body = createStaticBody(world, obstacle.x, obstacle.y);
+    attachCircleCollider(world, body, obstacle.r ?? 14, groups.membership, groups.filter, false, 0.3, 0);
+    obstacle.physicsBody = body.handle;
+  } else {
+    const width = obstacle.w ?? 60;
+    const height = obstacle.h ?? 60;
+    const body = createStaticBody(world, obstacle.x + width / 2, obstacle.y + height / 2);
+    attachBoxCollider(world, body, width / 2, height / 2, 0, 0, groups.membership, groups.filter, false, 0.25, 0);
+    obstacle.physicsBody = body.handle;
+  }
+  obstacle.physicsShapeKey = key;
+}
+
+function ensureWallPhysicsBody(wall: Wall, world: any): void {
+  if (wall.hp <= 0) {
+    destroyEntityPhysicsBody(wall, world);
+    return;
+  }
+  const existing = getRigidBody(world, wall.physicsBody);
+  if (existing) return;
+  const body = createStaticBody(world, wall.x + wall.w / 2, wall.y + wall.h / 2);
+  attachBoxCollider(world, body, wall.w / 2, wall.h / 2, 0, 0, PHYS_GROUP_BUILDING, PHYS_FILTER_BUILDING, false, 0.25, 0);
+  wall.physicsBody = body.handle;
+}
+
+function ensurePickupSensor(entity: { x: number; y: number; physicsBody?: number | null }, radius: number, world: any): void {
+  let body = getRigidBody(world, entity.physicsBody);
+  if (body) {
+    syncBodyPosition(body, entity.x, entity.y, false);
+    return;
+  }
+  body = createStaticBody(world, entity.x, entity.y);
+  attachCircleCollider(world, body, radius, PHYS_GROUP_PICKUP, PHYS_FILTER_PICKUP, true, 0, 0, 0);
+  entity.physicsBody = body.handle;
+}
+
+function ensurePhysicsBoundaries(state: FortmoddState, world: any): void {
+  state.physicsBoundaryBodies ??= [];
+  if (state.physicsBoundaryBodies.length === 1 && getRigidBody(world, state.physicsBoundaryBodies[0])) return;
+  for (const handle of state.physicsBoundaryBodies) removeRigidBody(world, handle);
+
+  // A single fixed body carries internal land-only limits and outer map bounds. Boats can cross
+  // the coastline, but all entities stay inside the finite map.
+  const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, 0));
+  const thickness = 18;
+  const landFilter = PHYS_GROUP_PLAYER | PHYS_GROUP_NPC | PHYS_GROUP_LAND_VEHICLE;
+  const worldFilter = PHYS_GROUP_ACTORS;
+  const halfMapW = WORLD_W / 2;
+  const halfMapH = WORLD_H / 2;
+  const boundaries = [
+    { x: halfMapW, y: 0, hx: halfMapW, hy: thickness / 2, group: PHYS_GROUP_WORLD_BORDER, filter: worldFilter },
+    { x: halfMapW, y: WORLD_H, hx: halfMapW, hy: thickness / 2, group: PHYS_GROUP_WORLD_BORDER, filter: worldFilter },
+    { x: 0, y: halfMapH, hx: thickness / 2, hy: halfMapH, group: PHYS_GROUP_WORLD_BORDER, filter: worldFilter },
+    { x: WORLD_W, y: halfMapH, hx: thickness / 2, hy: halfMapH, group: PHYS_GROUP_WORLD_BORDER, filter: worldFilter },
+    { x: halfMapW, y: LAND_MARGIN, hx: halfMapW, hy: thickness / 2, group: PHYS_GROUP_LAND_BORDER, filter: landFilter },
+    { x: halfMapW, y: WORLD_H - LAND_MARGIN, hx: halfMapW, hy: thickness / 2, group: PHYS_GROUP_LAND_BORDER, filter: landFilter },
+    { x: LAND_MARGIN, y: halfMapH, hx: thickness / 2, hy: halfMapH, group: PHYS_GROUP_LAND_BORDER, filter: landFilter },
+    { x: WORLD_W - LAND_MARGIN, y: halfMapH, hx: thickness / 2, hy: halfMapH, group: PHYS_GROUP_LAND_BORDER, filter: landFilter },
+  ];
+  for (const edge of boundaries) {
+    attachBoxCollider(world, body, edge.hx, edge.hy, edge.x, edge.y, edge.group, edge.filter, false, 0.25, 0);
+  }
+  state.physicsBoundaryBodies = [body.handle];
+}
+
+function isPlayerPhysicsActive(state: FortmoddState, player: Player): boolean {
+  return state.phase === 'playing'
+    && !player.eliminated
+    && player.deadFrames <= 0
+    && !player.inPlane
+    && !player.parachuting
+    && !player.vehicleId;
+}
+
+function collectReferencedPhysicsBodies(state: FortmoddState): Set<number> {
+  const used = new Set<number>();
+  for (const handle of state.physicsBoundaryBodies ?? []) if (handle !== null && handle !== undefined) used.add(handle);
+  const add = (entity: { physicsBody?: number | null }) => {
+    if (entity.physicsBody !== null && entity.physicsBody !== undefined) used.add(entity.physicsBody);
+  };
+  for (const player of Object.values(state.players)) add(player);
+  for (const npc of state.npcs) add(npc);
+  for (const vehicle of state.vehicles) add(vehicle);
+  for (const obstacle of state.obstacles) add(obstacle);
+  for (const wall of state.walls) add(wall);
+  for (const loot of state.loot) add(loot);
+  for (const chest of state.chests) add(chest);
+  return used;
+}
+
+function cleanupUnreferencedPhysicsBodies(state: FortmoddState, world: any): void {
+  const used = collectReferencedPhysicsBodies(state);
+  const stale: number[] = [];
+  world.forEachRigidBody((body: any) => {
+    if (!used.has(body.handle)) stale.push(body.handle);
+  });
+  stale.sort((a, b) => a - b);
+  for (const handle of stale) removeRigidBody(world, handle);
+}
+
+function ensureRapierBodies(state: FortmoddState, ctx: any, playerIds: string[]): void {
+  const world = ctx.physics;
+  ensurePhysicsBoundaries(state, world);
+  for (const obstacle of [...state.obstacles].sort(compareEntityIds)) ensureObstaclePhysicsBody(obstacle, world);
+  for (const wall of [...state.walls].sort(compareEntityIds)) ensureWallPhysicsBody(wall, world);
+  for (const vehicle of [...state.vehicles].sort(compareEntityIds)) ensureVehiclePhysicsBody(vehicle, world);
+  for (const npc of [...state.npcs].sort(compareEntityIds)) {
+    if (npc.health <= 0) destroyEntityPhysicsBody(npc, world);
+    else ensureNPCPhysicsBody(npc, world);
+  }
+  for (const loot of [...state.loot].sort(compareEntityIds)) ensurePickupSensor(loot, 8, world);
+  for (const chest of [...state.chests].sort(compareEntityIds)) ensurePickupSensor(chest, chest.kind === 'supply' ? 20 : 16, world);
   for (const id of playerIds) {
     const player = state.players[id];
-    const body = createPlayerPhysicsBody(player, world);
-    previous[id] = { x: player.x, y: player.y };
+    if (isPlayerPhysicsActive(state, player)) ensurePlayerPhysicsBody(player, world);
+    else destroyPlayerPhysicsBody(player, world);
+  }
+  cleanupUnreferencedPhysicsBodies(state, world);
+}
 
-    const active = state.phase === 'playing'
-      && !player.eliminated
-      && player.deadFrames <= 0
-      && !player.inPlane
-      && !player.parachuting
-      && !player.vehicleId;
-    activeById[id] = active;
-
-    const position = body.getPosition();
-    const bodyX = position.x * PHYSICS_SCALE;
-    const bodyY = position.y * PHYSICS_SCALE;
-    const movedOutsidePhysics = Math.abs(bodyX - player.x) > 0.01 || Math.abs(bodyY - player.y) > 0.01;
-    if (!active || movedOutsidePhysics) {
-      body.setTransform(pl.Vec2(player.x / PHYSICS_SCALE, player.y / PHYSICS_SCALE), 0);
-      body.setLinearVelocity(pl.Vec2(0, 0));
-    }
-    body.setActive(active);
-
-    if (!active) continue;
-
+function stepRapierPhysics(state: FortmoddState, ctx: any, playerIds: string[]): void {
+  const world = ctx.physics;
+  for (const id of playerIds) {
+    const player = state.players[id];
+    if (!player || player.physicsBody === null) continue;
+    const body = getRigidBody(world, player.physicsBody);
+    if (!body) continue;
     let velocityX = 0;
     let velocityY = 0;
     const moveLength = Math.hypot(player.moveX, player.moveY);
-    if (moveLength > 0.01) {
+    if (isPlayerPhysicsActive(state, player) && moveLength > 0.01) {
       let speed = player.speedBoostFrames > 1 ? 10.2 : 7.2;
       const weather = state.dynamicEvent;
       if (weather && ['sandstorm', 'snowfall', 'rain', 'fog'].includes(weather.kind)
@@ -403,35 +669,49 @@ function stepPlayerPhysics(state: FortmoddState, ctx: any, playerIds: string[]):
       }
       const directionX = player.moveX / Math.max(1, moveLength);
       const directionY = player.moveY / Math.max(1, moveLength);
-      const dx = directionX * speed;
-      const dy = directionY * speed;
-      const nextX = player.x + dx;
-      const canMoveX = !positionBlocked(state, nextX, player.y, PLAYER_R, player.id, playerIds, true);
-      const xAfterMove = canMoveX ? nextX : player.x;
-      const canMoveY = !positionBlocked(state, xAfterMove, player.y + dy, PLAYER_R, player.id, playerIds, true);
-      if (canMoveX) velocityX = directionX * speed * 20 / PHYSICS_SCALE;
-      if (canMoveY) velocityY = directionY * speed * 20 / PHYSICS_SCALE;
+      velocityX = directionX * speed * 20 / PHYSICS_SCALE;
+      velocityY = directionY * speed * 20 / PHYSICS_SCALE;
     }
-    body.setLinearVelocity(pl.Vec2(velocityX, velocityY));
+    body.setLinvel({ x: velocityX, y: velocityY }, true);
   }
 
-  world.step(1 / 20, 8, 3);
+  world.step();
 
   for (const id of playerIds) {
     const player = state.players[id];
-    const body = world.bodyOf(player.physicsBody);
-    if (!body || !activeById[id]) continue;
-    const position = body.getPosition();
-    const nextX = position.x * PHYSICS_SCALE;
-    const nextY = position.y * PHYSICS_SCALE;
-    if (positionBlocked(state, nextX, nextY, PLAYER_R, id, playerIds, true)) {
-      player.x = previous[id].x;
-      player.y = previous[id].y;
-      body.setTransform(pl.Vec2(player.x / PHYSICS_SCALE, player.y / PHYSICS_SCALE), 0);
-      body.setLinearVelocity(pl.Vec2(0, 0));
-    } else {
-      player.x = nextX;
-      player.y = nextY;
+    const body = getRigidBody(world, player.physicsBody);
+    if (!body || !isPlayerPhysicsActive(state, player)) continue;
+    const position = body.translation();
+    player.x = position.x * PHYSICS_SCALE;
+    player.y = position.y * PHYSICS_SCALE;
+  }
+  for (const npc of state.npcs) {
+    const body = getRigidBody(world, npc.physicsBody);
+    if (!body || npc.health <= 0) continue;
+    const position = body.translation();
+    npc.x = position.x * PHYSICS_SCALE;
+    npc.y = position.y * PHYSICS_SCALE;
+  }
+  for (const vehicle of state.vehicles) {
+    const body = getRigidBody(world, vehicle.physicsBody);
+    if (!body) continue;
+    const position = body.translation();
+    vehicle.x = position.x * PHYSICS_SCALE;
+    vehicle.y = position.y * PHYSICS_SCALE;
+    vehicle.angle = body.rotation();
+  }
+  // Occupants have no independent collider while seated; their displayed/gameplay positions follow the vehicle body.
+  for (const vehicle of state.vehicles) {
+    if (vehicle.driverId) {
+      const driver = state.players[vehicle.driverId];
+      if (driver) { driver.x = vehicle.x; driver.y = vehicle.y; driver.aim = vehicle.angle; }
+    }
+    for (let index = 0; index < vehicle.passengers.length; index += 1) {
+      const passenger = state.players[vehicle.passengers[index]];
+      if (!passenger) continue;
+      const seatAngle = vehicle.angle + Math.PI / 2 + (index % 2 ? Math.PI : 0);
+      passenger.x = vehicle.x + Math.cos(seatAngle) * 9;
+      passenger.y = vehicle.y + Math.sin(seatAngle) * 9;
     }
   }
 }
@@ -794,7 +1074,8 @@ function vehiclePositionBlocked(state: FortmoddState, vehicle: Vehicle, x: numbe
   return false;
 }
 
-function updateVehicles(state: FortmoddState, playerIds: string[]): void {
+function updateVehicles(state: FortmoddState, ctx: any): void {
+  const world = ctx.physics;
   for (const vehicle of state.vehicles) {
     if (vehicle.driverId) {
       const driver = state.players[vehicle.driverId];
@@ -805,27 +1086,38 @@ function updateVehicles(state: FortmoddState, playerIds: string[]): void {
       }
     }
     const driver = vehicle.driverId ? state.players[vehicle.driverId] : undefined;
-    if (driver && vehicle.fuel > 0) {
+    const body = getRigidBody(world, vehicle.physicsBody);
+    if (!driver || vehicle.fuel <= 0) {
+      if (body) body.setLinvel({ x: 0, y: 0 }, true);
+    } else {
       const length = Math.hypot(driver.moveX, driver.moveY);
       if (length > 0.05) {
         const speed = vehicle.kind === 'bus' ? 7.1 : vehicle.kind === 'truck' ? 9.2 : vehicle.kind === 'boat' ? 10.4 : 12.4;
-        const dx = driver.moveX / Math.max(1, length) * speed;
-        const dy = driver.moveY / Math.max(1, length) * speed;
-        vehicle.angle = Math.atan2(dy, dx);
-        const nextX = vehicle.x + dx;
-        if (!vehiclePositionBlocked(state, vehicle, nextX, vehicle.y)) vehicle.x = nextX;
-        const nextY = vehicle.y + dy;
-        if (!vehiclePositionBlocked(state, vehicle, vehicle.x, nextY)) vehicle.y = nextY;
+        let dx = driver.moveX / Math.max(1, length) * speed;
+        let dy = driver.moveY / Math.max(1, length) * speed;
+        const radius = vehicleRadius(vehicle);
+        if (vehicle.kind === 'boat') {
+          const nextX = vehicle.x + dx;
+          const nextY = vehicle.y + dy;
+          if (nextX < radius + 8 || nextX > WORLD_W - radius - 8) dx = 0;
+          if (nextY < radius + 8 || nextY > WORLD_H - radius - 8) dy = 0;
+        }
+        vehicle.angle = Math.atan2(driver.moveY / Math.max(1, length), driver.moveX / Math.max(1, length));
+        if (body) {
+          body.setRotation(vehicle.angle, true);
+          body.setLinvel({ x: dx * 20 / PHYSICS_SCALE, y: dy * 20 / PHYSICS_SCALE }, true);
+        }
         vehicle.fuel = Math.max(0, vehicle.fuel - (vehicle.kind === 'boat' ? 0.85 : 0.65));
+      } else if (body) {
+        body.setLinvel({ x: 0, y: 0 }, true);
       }
     }
-    if (driver) { driver.x = vehicle.x; driver.y = vehicle.y; driver.aim = vehicle.angle; }
     for (let i = vehicle.passengers.length - 1; i >= 0; i -= 1) {
       const passenger = state.players[vehicle.passengers[i]];
-      if (!passenger || passenger.eliminated || passenger.deadFrames > 0) { vehicle.passengers.splice(i, 1); continue; }
-      const seatAngle = vehicle.angle + Math.PI / 2 + (i % 2 ? Math.PI : 0);
-      passenger.x = vehicle.x + Math.cos(seatAngle) * 9;
-      passenger.y = vehicle.y + Math.sin(seatAngle) * 9;
+      if (!passenger || passenger.eliminated || passenger.deadFrames > 0) {
+        if (passenger) passenger.vehicleId = null;
+        vehicle.passengers.splice(i, 1);
+      }
     }
     if (!vehicle.driverId && vehicle.passengers.length) {
       vehicle.driverId = vehicle.passengers.shift()!;
@@ -921,9 +1213,18 @@ function updateNPCs(state: FortmoddState, ctx: any, playerIds: string[]): void {
     }
     if (npc.attackCooldown > 0) npc.attackCooldown -= 1;
     const speed = npc.kind === 'guard' ? 1.45 : 1.85;
-    const nx = npc.x + moveX * speed; const ny = npc.y + moveY * speed;
-    if (Math.hypot(moveX, moveY) > 0.01 && !positionBlocked(state, nx, ny, 10, `npc_${npc.id}`, playerIds)) { npc.x = nx; npc.y = ny; }
-    else if (Math.hypot(moveX, moveY) > 0.01) npc.moveAngle += Math.PI * 0.63;
+    const moveLength = Math.hypot(moveX, moveY);
+    const nx = npc.x + moveX / Math.max(1, moveLength) * speed;
+    const ny = npc.y + moveY / Math.max(1, moveLength) * speed;
+    const body = getRigidBody(ctx.physics, npc.physicsBody);
+    if (moveLength > 0.01 && !positionBlocked(state, nx, ny, 10, `npc_${npc.id}`, playerIds, true)) {
+      if (body) body.setLinvel({ x: moveX / Math.max(1, moveLength) * speed * 20 / PHYSICS_SCALE, y: moveY / Math.max(1, moveLength) * speed * 20 / PHYSICS_SCALE }, true);
+    } else if (moveLength > 0.01) {
+      if (body) body.setLinvel({ x: 0, y: 0 }, true);
+      npc.moveAngle += Math.PI * 0.63;
+    } else if (body) {
+      body.setLinvel({ x: 0, y: 0 }, true);
+    }
   }
 }
 
@@ -2001,9 +2302,9 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '26',
-  // Planck is supplied by the modd.io SDK; no vendored physics bundle is needed.
-  physics: { ...planck({ gravity: { x: 0, y: 0 } }), canonicalEvery: 100 },
+  version: '27',
+  // Deterministic Rapier 2D is supplied through the modd.io SDK driver; no local runtime/WASM folder is vendored.
+  physics: rapier(RAPIER, { gravity: { x: 0, y: 0 }, timestep: 1 / 20 }),
   // Keep whole-world prediction to preserve the current immediate-input behavior.
   predict: 'world',
   tickRate: 20,
@@ -2038,6 +2339,7 @@ export default defineSim({
       storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 },
       plane: { active: false, x: LAND_MARGIN + 80, y: LAND_MARGIN + 150, angle: Math.atan2(WORLD_H - LAND_MARGIN - 150 - (LAND_MARGIN + 150), WORLD_W - 2 * (LAND_MARGIN + 80)), frame: 0 },
       nextEntityId: 1,
+      physicsBoundaryBodies: [],
       frame: 0,
       roundFrame: 0,
       round: 0,
@@ -2098,7 +2400,6 @@ export default defineSim({
     state.frame = ctx.frame;
     syncBots(state, ctx);
     const playerIds = Object.keys(state.players).sort();
-    stepPlayerPhysics(state, ctx, playerIds);
     const humans = humanPlayerCount(state);
     const playerCount = playerIds.length;
 
@@ -2163,8 +2464,10 @@ export default defineSim({
     updatePlane(state);
     updateDynamicEvent(state, ctx);
     updateBotInputs(state, ctx);
-    updateVehicles(state, playerIds);
+    ensureRapierBodies(state, ctx, playerIds);
+    updateVehicles(state, ctx);
     updateNPCs(state, ctx, playerIds);
+    stepRapierPhysics(state, ctx, playerIds);
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
     state.storm.radius = state.roundFrame < ROUND_DURATION_FRAMES
       ? Math.max(170, 3800 - ticksAfterStart * 0.54)
@@ -2269,7 +2572,7 @@ export default defineSim({
         else { const seat = Math.max(0, riddenVehicle.passengers.indexOf(player.id)); const seatAngle = riddenVehicle.angle + Math.PI / 2 + (seat % 2 ? Math.PI : 0); player.x = riddenVehicle.x + Math.cos(seatAngle) * 9; player.y = riddenVehicle.y + Math.sin(seatAngle) * 9; }
         player.fire = false; player.build = false; player.buildConfirm = false; player.reloadRequest = false; player.drop = false;
       }
-      // Planck has already integrated this tick's movement and player-to-player contacts.
+      // Rapier has already integrated this tick's movement and resolved actor/environment contacts.
 
       // Slot selection is level-triggered and idempotent: the client keeps taps latched
       // for several input samples, so a short press cannot vanish between server ticks.
