@@ -230,134 +230,6 @@ type GameState = {
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
 };
 
-type PlayerSnapshot = {
-  t: number;
-  frame: number;
-  x: number;
-  y: number;
-  aim: number;
-  deadFrames: number;
-  eliminated: boolean;
-  inPlane: boolean;
-  parachuting: boolean;
-};
-
-// Avatars are drawn from a short snapshot buffer instead of jumping directly
-// between 20 Hz updates. Remote players use a small interpolation delay; the local
-// predicted player uses only short extrapolation to keep controls feeling immediate.
-// The authoritative/predicted GameState is never changed.
-const PLAYER_INTERPOLATION_DELAY_MS = 100;
-const MAX_PLAYER_EXTRAPOLATION_MS = 45;
-const MAX_PLAYER_INTERPOLATION_SPEED = 260;
-const SNAPSHOT_HISTORY_MS = 850;
-const playerSnapshotHistory = new Map<string, PlayerSnapshot[]>();
-let snapshotPhaseKey = '';
-
-function capturePlayerSnapshots(state: GameState, localId: string): void {
-  const now = performance.now();
-  const phaseKey = `${state.phase}:${state.round}`;
-  if (phaseKey !== snapshotPhaseKey) {
-    playerSnapshotHistory.clear();
-    snapshotPhaseKey = phaseKey;
-  }
-
-  const present = new Set<string>();
-  for (const [id, player] of Object.entries(state.players ?? {})) {
-    present.add(id);
-    let history = playerSnapshotHistory.get(id) ?? [];
-    const sample: PlayerSnapshot = {
-      t: now,
-      frame: state.frame ?? 0,
-      x: player.x,
-      y: player.y,
-      aim: player.aim,
-      deadFrames: player.deadFrames,
-      eliminated: !!player.eliminated,
-      inPlane: !!player.inPlane,
-      parachuting: !!player.parachuting,
-    };
-    const previous = history[history.length - 1];
-    if (previous) {
-      const distance = Math.hypot(sample.x - previous.x, sample.y - previous.y);
-      const discontinuity = distance > 210
-        || sample.eliminated !== previous.eliminated
-        || (sample.deadFrames > 0) !== (previous.deadFrames > 0)
-        || sample.inPlane !== previous.inPlane
-        || sample.parachuting !== previous.parachuting;
-      if (discontinuity) history = [];
-    }
-
-    const last = history[history.length - 1];
-    if (last && sample.frame === last.frame) {
-      // Replace duplicate frame reports, rather than introducing fake zero-time segments.
-      history[history.length - 1] = sample;
-    } else {
-      history.push(sample);
-    }
-    while (history.length > 2 && (history.length > 8 || now - history[0].t > SNAPSHOT_HISTORY_MS)) history.shift();
-    playerSnapshotHistory.set(id, history);
-  }
-
-  for (const id of Array.from(playerSnapshotHistory.keys())) {
-    if (!present.has(id)) playerSnapshotHistory.delete(id);
-  }
-}
-
-function interpolateAngle(a: number, b: number, amount: number): number {
-  const tau = Math.PI * 2;
-  const delta = ((b - a + Math.PI * 3) % tau) - Math.PI;
-  return a + delta * amount;
-}
-
-function samplePlayerSnapshot(history: PlayerSnapshot[], renderAt: number, maxExtraMs = MAX_PLAYER_EXTRAPOLATION_MS): Pick<PlayerSnapshot, 'x' | 'y' | 'aim'> | null {
-  if (history.length === 0) return null;
-  if (history.length === 1 || renderAt <= history[0].t) return history[0];
-
-  for (let i = 1; i < history.length; i += 1) {
-    const after = history[i];
-    if (renderAt <= after.t) {
-      const before = history[i - 1];
-      const span = Math.max(1, after.t - before.t);
-      const amount = Math.max(0, Math.min(1, (renderAt - before.t) / span));
-      return {
-        x: before.x + (after.x - before.x) * amount,
-        y: before.y + (after.y - before.y) * amount,
-        aim: interpolateAngle(before.aim, after.aim, amount),
-      };
-    }
-  }
-
-  const last = history[history.length - 1];
-  const previous = history[history.length - 2];
-  const extraMs = Math.min(maxExtraMs, Math.max(0, renderAt - last.t));
-  const spanMs = Math.max(1, last.t - previous.t);
-  let vx = (last.x - previous.x) * 1000 / spanMs;
-  let vy = (last.y - previous.y) * 1000 / spanMs;
-  const speed = Math.hypot(vx, vy);
-  if (speed > MAX_PLAYER_INTERPOLATION_SPEED) {
-    vx *= MAX_PLAYER_INTERPOLATION_SPEED / speed;
-    vy *= MAX_PLAYER_INTERPOLATION_SPEED / speed;
-  }
-  return { x: last.x + vx * extraMs / 1000, y: last.y + vy * extraMs / 1000, aim: last.aim };
-}
-
-function makeInterpolatedRenderState(state: GameState, localId: string, now: number): GameState {
-  const remoteRenderAt = now - PLAYER_INTERPOLATION_DELAY_MS;
-  let renderPlayers: Record<string, Player> | null = null;
-  for (const [id, player] of Object.entries(state.players ?? {})) {
-    const history = playerSnapshotHistory.get(id);
-    if (!history || history.length === 0) continue;
-    // Do not add the remote interpolation delay to the locally predicted avatar.
-    // A short capped extrapolation bridges the time between local simulation ticks.
-    const local = id === localId;
-    const sample = samplePlayerSnapshot(history, local ? now : remoteRenderAt, local ? 24 : MAX_PLAYER_EXTRAPOLATION_MS);
-    if (!sample) continue;
-    if (!renderPlayers) renderPlayers = { ...state.players };
-    renderPlayers[id] = { ...player, x: sample.x, y: sample.y, aim: sample.aim };
-  }
-  return renderPlayers ? { ...state, players: renderPlayers } : state;
-}
-
 type WorldViewport = { minX: number; maxX: number; minY: number; maxY: number };
 function makeWorldViewport(camX: number, camY: number, width: number, height: number, zoom: number): WorldViewport {
   return { minX: camX - width / (2 * zoom), maxX: camX + width / (2 * zoom), minY: camY - height / (2 * zoom), maxY: camY + height / (2 * zoom) };
@@ -1907,15 +1779,16 @@ async function showServerMenu(fromStart: boolean): Promise<void> {
 }
 
 function renderAnimationFrame(): void {
-  const now = performance.now();
   const game = currentGame;
   const state = latestGameState;
   const menuOpen = !!serverMenu && !serverMenu.hidden;
   if (game && state) {
     sampleRuntimeTelemetry(game, !menuOpen);
     if (!menuOpen) {
-      const renderState = makeInterpolatedRenderState(state, game.player, now);
-      draw(renderState, game.player);
+      // Draw the SDK's current predicted world directly. A second client-side
+      // snapshot buffer caused remote players and the plane riders to drift,
+      // reverse, and sway as prediction reconciled network snapshots.
+      draw(state, game.player);
     }
   }
   requestAnimationFrame(renderAnimationFrame);
@@ -1933,7 +1806,6 @@ async function startGame(): Promise<void> {
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
     latestGameState = merged;
-    capturePlayerSnapshots(merged, currentGame!.player);
     updateGameAudio(merged, currentGame!.player);
     updateMuzzleFlashes(merged);
   });
