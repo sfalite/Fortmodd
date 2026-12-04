@@ -215,14 +215,15 @@ type BiomeKind = 'grassland' | 'desert' | 'snow' | 'forest' | 'wetlands';
 type BiomeRegion = { id: string; kind: Exclude<BiomeKind, 'grassland'>; x: number; y: number; rx: number; ry: number; rotation: number };
 type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number; width: number };
 type Rect = { x: number; y: number; w: number; h: number };
-type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: 'small' | 'medium' | 'large' | 'giant'; buildingStyle?: 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker' };
+type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: 'small' | 'medium' | 'large' | 'giant'; buildingStyle?: 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker'; hp?: number; maxHp?: number };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
+type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number; ammo?: number; reserve?: number };
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type GameState = {
-  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[];
+  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[];
   storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
@@ -783,6 +784,41 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
   c.save(); traceLandShape(c); c.strokeStyle = 'rgba(226,250,247,.78)'; c.lineWidth = 12; c.stroke(); c.strokeStyle = 'rgba(251,255,236,.38)'; c.lineWidth = 3; c.stroke(); c.restore();
 }
 
+function drawObstacleHealthBar(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
+  if (obstacle.hp === undefined || obstacle.maxHp === undefined || obstacle.hp >= obstacle.maxHp) return;
+  if (obstacle.maxHp <= 0) return;
+  let centerX = obstacle.x;
+  let topY = obstacle.y;
+  let width = 44;
+  if (obstacle.kind === 'building' || obstacle.kind === 'warehouse' || obstacle.kind === 'farm' || obstacle.kind === 'ruins' || obstacle.kind === 'tower' || obstacle.kind === 'house' || obstacle.kind === 'crate') {
+    const w = obstacle.w ?? 60;
+    const h = obstacle.h ?? 60;
+    centerX = obstacle.x + w / 2;
+    topY = obstacle.y + h + 5;
+    width = Math.max(38, Math.min(86, w * 0.7));
+  } else {
+    const radius = obstacle.r ?? 14;
+    centerX = obstacle.x;
+    topY = obstacle.y + radius + 5;
+    width = Math.max(34, Math.min(54, radius * 2 + 10));
+  }
+  const hpRatio = Math.max(0, Math.min(1, obstacle.hp / obstacle.maxHp));
+  c.save();
+  c.fillStyle = 'rgba(12,18,18,.88)';
+  c.fillRect(centerX - width / 2, topY, width, 5);
+  c.fillStyle = hpRatio > .55 ? '#69d575' : hpRatio > .25 ? '#f3c64f' : '#ef665e';
+  c.fillRect(centerX - width / 2 + 1, topY + 1, (width - 2) * hpRatio, 3);
+  c.strokeStyle = 'rgba(255,255,255,.75)';
+  c.lineWidth = .7;
+  c.strokeRect(centerX - width / 2, topY, width, 5);
+  c.fillStyle = '#fff4dc';
+  c.font = 'bold 8px system-ui';
+  c.textAlign = 'center';
+  c.textBaseline = 'top';
+  c.fillText(`${Math.ceil(obstacle.hp)} / ${obstacle.maxHp} HP`, centerX, topY + 6);
+  c.restore();
+}
+
 function drawObstacle(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
   if (obstacle.kind === 'building') {
     const w = obstacle.w ?? 140; const h = obstacle.h ?? 105;
@@ -1003,6 +1039,22 @@ function drawWall(c: CanvasRenderingContext2D, wall: Wall): void {
   c.fillRect(wall.x + 2, wall.y + wall.h + 3, (wall.w - 4) * hpRatio, 4);
   c.strokeStyle = 'rgba(255,255,255,.72)'; c.lineWidth = 0.75; c.strokeRect(wall.x + 1, wall.y + wall.h + 2, wall.w - 2, 6);
   c.fillStyle = '#f5f3dc'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'top'; c.fillText(`${Math.max(0, Math.ceil(wall.hp))} HP`, wall.x + wall.w / 2, wall.y + wall.h + 9);
+}
+
+function drawDebris(c: CanvasRenderingContext2D, piece: Debris): void {
+  const lifeRatio = Math.max(0, Math.min(1, piece.life / piece.maxLife));
+  c.save();
+  c.globalAlpha = lifeRatio;
+  c.translate(piece.x, piece.y);
+  c.rotate(piece.angle);
+  c.fillStyle = 'rgba(18,28,22,.24)';
+  c.fillRect(-piece.size / 2 + 2, -piece.size / 2 + 2, piece.size, piece.size * .72);
+  c.fillStyle = piece.color;
+  c.fillRect(-piece.size / 2, -piece.size / 2, piece.size, piece.size * .72);
+  c.strokeStyle = 'rgba(255,244,214,.35)';
+  c.lineWidth = .6;
+  c.strokeRect(-piece.size / 2, -piece.size / 2, piece.size, piece.size * .72);
+  c.restore();
 }
 
 function drawBullet(c: CanvasRenderingContext2D, bullet: Bullet): void {
@@ -1363,7 +1415,8 @@ function draw(state: GameState, playerId: string): void {
   ctx!.scale(zoom, zoom);
   drawGround(ctx!, state, camX, camY, width, height, zoom);
   drawStorm(ctx!, state.storm);
-  for (const obstacle of state.obstacles ?? []) drawObstacle(ctx!, obstacle);
+  for (const obstacle of state.obstacles ?? []) { drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle); }
+  for (const piece of state.debris ?? []) drawDebris(ctx!, piece);
   for (const chest of state.chests ?? []) drawChest(ctx!, chest);
   for (const item of state.loot ?? []) drawLoot(ctx!, item, state.frame ?? 0);
   for (const wall of state.walls ?? []) drawWall(ctx!, wall);
