@@ -41,6 +41,10 @@ Fortmodd/
     index.html
     main.ts
     style.css
+  assets/
+    fire_pistol.mp3
+    fire_rifle.mp3
+    fire_shotgun.mp3
 ```
 
 ## Run with the modd.io SDK
@@ -97,3 +101,11 @@ This release keeps the existing weapon roster and focuses new gameplay on the ex
 - Rounds no longer end simply because six minutes elapsed. Overtime storm damage continues until a last survivor remains.
 - Keyboard actions (Space, 1–3, Q, R, and E tap) are latched for several input samples so short presses are less likely to be lost between client frames and the 20 Hz simulation. Inventory slot selection is idempotent and also allows selecting an empty slot.
 - This build remains based on the version without Rapier 2D.
+
+
+## Update v0.9 — minimap markers and weapon audio
+
+- The top-right minimap now marks chests, ground loot, houses, warehouses, trees, rocks, bushes, lakes, towers, ruins, farms, and crates, with a compact legend. Player markers, the plane, and the storm boundary remain visible above the map detail.
+- Added the three supplied local audio assets under the project-root `assets/` folder: `fire_pistol.mp3`, `fire_rifle.mp3`, and `fire_shotgun.mp3`.
+- Pistol and heavy pistol use `fire_pistol`; assault rifle, SMG, sniper rifle, and burst rifle use `fire_rifle`; shotgun uses `fire_shotgun`. A small audio voice pool supports repeated shots without tying audio playback to remote players.
+- No Rapier 2D dependency was added.
