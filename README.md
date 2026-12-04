@@ -24,6 +24,7 @@ This is still a playable foundation rather than a full Fortnite feature set: it 
 - **Mouse** — aim; hold left mouse button to fire
 - **Hold E** — open a nearby chest or pick up nearby loot immediately; the game interacts as soon as you enter range
 - **Q** — build a wooden wall (10 wood)
+- **G** — drop the selected weapon onto the ground
 - **R** — reload
 - **1 / 2 / 3 or click a slot** — select an inventory slot; quick taps are latched across multiple input samples
 - **Space** — jump from the plane; steer the parachute with WASD
@@ -41,12 +42,13 @@ Fortmodd/
     index.html
     main.ts
     style.css
-  assets/
-    fire_pistol.mp3
-    fire_rifle.mp3
-    fire_shotgun.mp3
-    reload.mp3
-    man_scream1.mp3
+  client/
+    assets/
+      fire_pistol.mp3
+      fire_rifle.mp3
+      fire_shotgun.mp3
+      reload.mp3
+      man_scream1.mp3
 ```
 
 ## Run with the modd.io SDK
@@ -108,7 +110,7 @@ This release keeps the existing weapon roster and focuses new gameplay on the ex
 ## Update v0.9 — minimap markers and weapon audio
 
 - The top-right minimap now marks chests, ground loot, houses, warehouses, trees, rocks, bushes, lakes, towers, ruins, farms, and crates, with a compact legend. Player markers, the plane, and the storm boundary remain visible above the map detail.
-- Added the three supplied local audio assets under the project-root `assets/` folder: `fire_pistol.mp3`, `fire_rifle.mp3`, and `fire_shotgun.mp3`.
+- Added the three supplied local audio assets for the client: `fire_pistol.mp3`, `fire_rifle.mp3`, and `fire_shotgun.mp3`.
 - Pistol and heavy pistol use `fire_pistol`; assault rifle, SMG, sniper rifle, and burst rifle use `fire_rifle`; shotgun uses `fire_shotgun`. A small audio voice pool supports repeated shots without tying audio playback to remote players.
 - No Rapier 2D dependency was added.
 
@@ -121,3 +123,13 @@ This release keeps the existing weapon roster and focuses new gameplay on the ex
 - Weapons can only be collected when an inventory slot is empty. A full three-slot inventory cannot silently replace a weapon.
 - Press G to drop the active weapon; the selected slot becomes empty. Eliminated players also drop their carried weapons. Bots pulse interactions so they can open chests and collect ground drops, and can discard a fully exhausted active weapon if all slots are occupied.
 - No Rapier 2D dependency was added. Web Audio spatialisation falls back to normal HTML audio if the browser does not support the spatial nodes.
+
+
+## Update v0.11 — empty-slot visuals and reliable audio playback
+
+- The held-item graphic is now drawn only when the selected slot contains a weapon. Empty slots are visibly empty for humans and bots.
+- Audio files are stored under `client/assets/`, the client-served asset directory, and URLs are resolved relative to the client module so the published client can load them.
+- Shot sounds are triggered from newly observed projectiles for players and bots, with an ammo-change fallback when a short projectile is missed by a render snapshot. Shotgun pellets are grouped so they do not play one sound per pellet.
+- Reload audio triggers when the reload state begins. The death sound detects the transition into a dead/respawning/eliminated state, instead of waiting for the final eliminated flag.
+- Audio assets are preloaded after a real user gesture; playback errors and missing-file errors are logged to the browser console for easier diagnosis.
+- This update remains Rapier-free. Local type checking uses temporary declarations for the SDK modules because the SDK packages are not bundled into this ZIP; a complete modd.io runtime test is still required.
