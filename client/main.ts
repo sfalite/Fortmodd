@@ -182,8 +182,7 @@ const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448
 const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
 
 type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun';
-type AudioVoice = { audio: HTMLAudioElement; gain: GainNode | null; pan: StereoPannerNode | null; connected: boolean };
-type AudioVoicePool = { voices: AudioVoice[]; cursor: number; baseVolume: number };
+type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number; baseVolume: number; url: string };
 const weaponSoundFamily: Record<string, ShotSoundFamily> = {
   pistol: 'pistol',
   heavy_pistol: 'pistol',
@@ -194,92 +193,61 @@ const weaponSoundFamily: Record<string, ShotSoundFamily> = {
   shotgun: 'shotgun',
 };
 
-let spatialAudioContext: AudioContext | null = null;
-function getSpatialAudioContext(): AudioContext | null {
-  if (spatialAudioContext) return spatialAudioContext;
-  try {
-    const AudioContextCtor = window.AudioContext;
-    if (AudioContextCtor) spatialAudioContext = new AudioContextCtor();
-  } catch {
-    spatialAudioContext = null;
-  }
-  return spatialAudioContext;
-}
+// Keep every asset URL literal and relative to client/main.ts. This is the URL
+// pattern used by the earlier working build, and lets the SDK bundler include
+// the files from the project's top-level assets/ folder.
+const weaponAudioUrls: Record<ShotSoundFamily, string> = {
+  pistol: new URL('../assets/fire_pistol.mp3', import.meta.url).href,
+  rifle: new URL('../assets/fire_rifle.mp3', import.meta.url).href,
+  shotgun: new URL('../assets/fire_shotgun.mp3', import.meta.url).href,
+};
+const reloadAudioUrl = new URL('../assets/reload.mp3', import.meta.url).href;
+const deathAudioUrl = new URL('../assets/man_scream1.mp3', import.meta.url).href;
 
-function makeAudioPool(src: string, voiceCount: number, baseVolume: number): AudioVoicePool {
+function makeAudioPool(url: string, voiceCount: number, baseVolume: number): AudioVoicePool {
   const voices = Array.from({ length: voiceCount }, () => {
-    const audio = new Audio(src);
+    const audio = new Audio(url);
     audio.preload = 'auto';
     audio.volume = baseVolume;
-    audio.addEventListener('error', () => console.warn(`[Fortmodd audio] Could not load ${src}`, audio.error));
-    return { audio, gain: null, pan: null, connected: false };
+    audio.addEventListener('error', () => {
+      console.error(`[Fortmodd audio] Failed to load ${url}; media error code: ${audio.error?.code ?? 'unknown'}.`);
+    });
+    audio.load();
+    return audio;
   });
-  return { voices, cursor: 0, baseVolume };
+  return { voices, cursor: 0, baseVolume, url };
 }
 
-const weaponAudioUrls: Record<ShotSoundFamily, string> = {
-  // Keep audio under client/assets so modd.io's client bundle serves these files with the game.
-  pistol: new URL('./assets/fire_pistol.mp3', import.meta.url).href,
-  rifle: new URL('./assets/fire_rifle.mp3', import.meta.url).href,
-  shotgun: new URL('./assets/fire_shotgun.mp3', import.meta.url).href,
-};
 const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
-  pistol: makeAudioPool(weaponAudioUrls.pistol, 6, 0.32),
-  rifle: makeAudioPool(weaponAudioUrls.rifle, 8, 0.15),
-  shotgun: makeAudioPool(weaponAudioUrls.shotgun, 4, 0.3),
+  pistol: makeAudioPool(weaponAudioUrls.pistol, 3, 0.42),
+  rifle: makeAudioPool(weaponAudioUrls.rifle, 5, 0.3),
+  shotgun: makeAudioPool(weaponAudioUrls.shotgun, 2, 0.42),
 };
-const reloadSoundPool = makeAudioPool(new URL('./assets/reload.mp3', import.meta.url).href, 4, 0.34);
-const deathSoundPool = makeAudioPool(new URL('./assets/man_scream1.mp3', import.meta.url).href, 5, 0.48);
-
-function connectAudioVoice(voice: AudioVoice): void {
-  if (voice.connected) return;
-  const audioContext = getSpatialAudioContext();
-  if (!audioContext || typeof audioContext.createStereoPanner !== 'function') return;
-  try {
-    // Create the downstream nodes before moving the media element into a Web Audio graph.
-    const gain = audioContext.createGain();
-    const pan = audioContext.createStereoPanner();
-    const source = audioContext.createMediaElementSource(voice.audio);
-    source.connect(gain);
-    gain.connect(pan);
-    pan.connect(audioContext.destination);
-    voice.gain = gain;
-    voice.pan = pan;
-    voice.connected = true;
-    voice.audio.volume = 1;
-  } catch (error) {
-    // If Web Audio setup fails, a fresh voice still plays directly through the browser.
-    console.warn('[Fortmodd audio] Spatial audio unavailable; using direct playback.', error);
-  }
-}
+const reloadSoundPool = makeAudioPool(reloadAudioUrl, 3, 0.5);
+const deathSoundPool = makeAudioPool(deathAudioUrl, 4, 0.58);
 
 function playSpatialSound(pool: AudioVoicePool, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
-  const dx = sourceX - listenerX;
-  const dy = sourceY - listenerY;
-  const distance = Math.hypot(dx, dy);
-  const maxDistance = 2100;
+  const distance = Math.hypot(sourceX - listenerX, sourceY - listenerY);
+  const maxDistance = 2600;
   if (!isLocalSource && distance > maxDistance) return;
-  const attenuation = isLocalSource ? 1 : Math.pow(Math.max(0.05, 1 - distance / maxDistance), 1.15);
-  const volume = Math.max(0.035, Math.min(1, pool.baseVolume * attenuation));
-  const panValue = Math.max(-1, Math.min(1, dx / 520));
-  const voice = pool.voices[pool.cursor];
+  const attenuation = isLocalSource ? 1 : Math.pow(Math.max(0.05, 1 - distance / maxDistance), 1.12);
+  const volume = Math.max(0.04, Math.min(1, pool.baseVolume * attenuation));
+  const audio = pool.voices[pool.cursor];
   pool.cursor = (pool.cursor + 1) % pool.voices.length;
-  connectAudioVoice(voice);
-  const audioContext = getSpatialAudioContext();
-  if (audioContext && audioContext.state === 'suspended') void audioContext.resume().catch(() => undefined);
-  if (voice.gain) voice.gain.gain.value = volume;
-  if (voice.pan) voice.pan.pan.value = panValue;
-  if (!voice.connected) voice.audio.volume = volume;
   try {
-    // Rewind after cancelling the previous playback so repeated automatic fire stays reliable.
-    voice.audio.pause();
-    voice.audio.currentTime = 0;
-    const result = voice.audio.play();
+    audio.pause();
+    try { audio.currentTime = 0; } catch { /* browser may still be loading metadata */ }
+    audio.volume = volume;
+    audio.muted = false;
+    const result = audio.play();
     if (result && typeof result.catch === 'function') {
-      void result.catch((error: unknown) => console.warn('[Fortmodd audio] Playback was blocked.', error));
+      void result.catch((error: unknown) => {
+        const name = error instanceof Error ? error.name : 'UnknownError';
+        console.error(`[Fortmodd audio] Playback failed for ${pool.url} (${name}).`, error);
+      });
     }
   } catch (error) {
-    console.warn('[Fortmodd audio] Could not play sound.', error);
+    console.error(`[Fortmodd audio] Could not play ${pool.url}.`, error);
   }
 }
 
@@ -288,13 +256,14 @@ type PlayerAudioObservation = {
   type: string | null;
   ammo: number | null;
   reloading: boolean;
+  reloadFrames: number;
   dead: boolean;
   x: number;
   y: number;
 };
 const lastPlayerAudioObservations = new Map<string, PlayerAudioObservation>();
-let audioHasInitialState = false;
 const lastKnownBulletIds = new Set<string>();
+let audioHasInitialState = false;
 
 function updateGameAudio(state: GameState, localId: string): void {
   const players = state.players ?? {};
@@ -306,7 +275,6 @@ function updateGameAudio(state: GameState, localId: string): void {
   const listenerX = listener?.x ?? WORLD_W / 2;
   const listenerY = listener?.y ?? WORLD_H / 2;
   const currentlyPresent = new Set(Object.keys(players));
-
   const ammoShotOwners = new Set<string>();
 
   for (const id of Object.keys(players)) {
@@ -318,22 +286,23 @@ function updateGameAudio(state: GameState, localId: string): void {
       type: weapon?.type ?? null,
       ammo: weapon?.ammo ?? null,
       reloading: !!player.reloading,
+      reloadFrames: player.reloadFrames ?? 0,
       dead: !!player.eliminated || player.deadFrames > 0 || player.health <= 0,
       x: player.x,
       y: player.y,
     };
     const previous = lastPlayerAudioObservations.get(id);
 
-    // Detect an actual transition into a dead/eliminated state, not only the final round flag.
     if (previous && !previous.dead && current.dead) {
       playSpatialSound(deathSoundPool, current.x, current.y, listenerX, listenerY, id === localId);
     }
 
     if (state.phase === 'playing' && previous && !current.dead && !player.inPlane && !player.parachuting) {
-      if (!previous.reloading && current.reloading) {
+      // Reloads last many simulation ticks, so the state transition is reliable even if a frame is skipped.
+      if ((!previous.reloading && current.reloading) || (previous.reloadFrames <= 0 && current.reloadFrames > 0)) {
         playSpatialSound(reloadSoundPool, current.x, current.y, listenerX, listenerY, id === localId);
       }
-      // Fallback signal in case the SDK's render snapshot skips a short-lived projectile.
+      // Ammo deltas are a fallback for short-lived bullets or clients that miss a projectile snapshot.
       if (previous.slot === current.slot && previous.type && previous.type === current.type &&
           previous.ammo !== null && current.ammo !== null && current.ammo < previous.ammo) {
         ammoShotOwners.add(id);
@@ -342,8 +311,6 @@ function updateGameAudio(state: GameState, localId: string): void {
     lastPlayerAudioObservations.set(id, current);
   }
 
-  // Bullets are the authoritative signal for a shot. This works for remote players and bots,
-  // and avoids relying on replicated ammo values changing on the same render frame.
   const bullets = state.bullets ?? [];
   const currentBulletIds = new Set<string>();
   const ownersPlayedThisFrame = new Set<string>();
@@ -359,7 +326,7 @@ function updateGameAudio(state: GameState, localId: string): void {
     playSpatialSound(weaponSoundPools[family], shooter.x, shooter.y, listenerX, listenerY, bullet.owner === localId);
     ownersPlayedThisFrame.add(bullet.owner);
   }
-  // If a shot was visible only as an ammo change, still play one sound for that shooter.
+
   for (const id of ammoShotOwners) {
     if (ownersPlayedThisFrame.has(id)) continue;
     const shooter = players[id];
@@ -369,6 +336,7 @@ function updateGameAudio(state: GameState, localId: string): void {
     playSpatialSound(weaponSoundPools[family], shooter.x, shooter.y, listenerX, listenerY, id === localId);
     ownersPlayedThisFrame.add(id);
   }
+
   lastKnownBulletIds.clear();
   for (const id of currentBulletIds) lastKnownBulletIds.add(id);
   audioHasInitialState = true;
@@ -377,20 +345,6 @@ function updateGameAudio(state: GameState, localId: string): void {
     if (!currentlyPresent.has(id)) lastPlayerAudioObservations.delete(id);
   }
 }
-
-// Unlock audio only as a direct consequence of a real user gesture.
-function unlockGameAudio(): void {
-  const audioContext = getSpatialAudioContext();
-  if (audioContext?.state === 'suspended') void audioContext.resume().catch(() => undefined);
-  // Initiate fetch/preload after a real gesture; sounds are played later by replicated game events.
-  for (const pool of [...Object.values(weaponSoundPools), reloadSoundPool, deathSoundPool]) {
-    for (const voice of pool.voices) {
-      if (voice.audio.networkState === HTMLMediaElement.NETWORK_EMPTY) voice.audio.load();
-    }
-  }
-}
-window.addEventListener('pointerdown', unlockGameAudio, true);
-window.addEventListener('keydown', unlockGameAudio, true);
 
 function colorForPlayer(player: Player): string {
   // colorIndex is assigned by the authoritative simulation once per round and survives respawns.
