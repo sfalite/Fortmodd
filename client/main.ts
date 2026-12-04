@@ -52,6 +52,13 @@ let pendingBuildConfirmFrames = 0;
 let pendingBuildConfirmReleaseFrames = 0;
 let pendingBuildCursor: { x: number; y: number } | null = null;
 let buildModeActive = false;
+let debugOverlayEnabled = false;
+let lastRenderDurationMs = 0;
+let lastSimFrameSeen = -1;
+let simRateSampleStartedAt = performance.now();
+let simFramesSinceSample = 0;
+let displayedSimHz = 0;
+let lastRenderCounts = { obstacles: 0, loot: 0, walls: 0, players: 0, vehicles: 0, npcs: 0 };
 let latestGameState: GameState | null = null;
 let pendingReloadFrames = 0;
 let pendingDropFrames = 0;
@@ -66,6 +73,7 @@ function queueSlotSelection(slot: number): void {
 }
 
 window.addEventListener('keydown', (event: KeyboardEvent) => {
+  if (event.key === 'F3') { debugOverlayEnabled = !debugOverlayEnabled; event.preventDefault(); }
   if (event.key.toLowerCase() === 'e') {
     pickupKeyHeld = true;
     if (!event.repeat) {
@@ -208,7 +216,7 @@ function getInput() {
 
 type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol' | 'carbine' | 'dmr' | 'minigun' | 'launcher' | 'grenade' | 'energy_blaster'; ammo: number; reserve: number };
 type Player = {
-  id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number;
+  id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number; vehicleId?: string | null;
   deadFrames: number; eliminated?: boolean; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
@@ -217,16 +225,20 @@ type BiomeKind = 'grassland' | 'desert' | 'snow' | 'forest' | 'wetlands';
 type BiomeRegion = { id: string; kind: Exclude<BiomeKind, 'grassland'>; x: number; y: number; rx: number; ry: number; rotation: number };
 type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number; width: number };
 type Rect = { x: number; y: number; w: number; h: number };
-type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: 'small' | 'medium' | 'large' | 'giant'; buildingStyle?: 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker'; hp?: number; maxHp?: number };
+type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: 'small' | 'medium' | 'large' | 'giant'; buildingStyle?: 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker'; hp?: number; maxHp?: number; partHp?: number[]; partMaxHp?: number[]; destroyedParts?: number[] };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
-type Loot = { id: string; x: number; y: number; type: string; amount: number; ammo?: number; reserve?: number };
+type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
+type Loot = { id: string; x: number; y: number; type: string; amount: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary'; ammo?: number; reserve?: number };
 type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' };
-type DynamicEvent = { id: string; kind: 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
+type DynamicEvent = { id: string; kind: 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
+type PointOfInterest = { id: string; name: string; kind: 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield'; x: number; y: number; radius: number };
+type Vehicle = { id: string; kind: 'car' | 'truck' | 'bus' | 'boat'; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[] };
+type NPC = { id: string; name: string; kind: 'guard' | 'scout' | 'merchant'; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type GameState = {
-  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
+  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[]; fallenTrees?: FallenTree[]; pois?: PointOfInterest[]; vehicles?: Vehicle[]; npcs?: NPC[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
   storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
@@ -253,6 +265,9 @@ const PLANE_MAX_STEP_PER_FRAME = 45;
 const playerVisualCorrections = new Map<string, VisualCorrection>();
 let planeVisualCorrection: PlaneVisualCorrection | null = null;
 let correctionPhaseKey = '';
+let visualCorrectionCount = 0;
+let lastVisualCorrectionDistance = 0;
+let lastVisualCorrectionAt = 0;
 
 function correctionOffset(filter: { offsetX: number; offsetY: number; offsetAt: number }, now: number): { x: number; y: number } {
   const age = Math.max(0, now - filter.offsetAt);
@@ -296,6 +311,7 @@ function captureRenderCorrections(state: GameState): void {
       // larger delta on one update is treated as reconciliation/network correction.
       // Frame-based thresholds stay stable when browser or network delivery is late.
       if (distance > snapThreshold && distance < 1400) {
+        visualCorrectionCount += 1; lastVisualCorrectionDistance = distance; lastVisualCorrectionAt = now;
         const oldOffset = correctionOffset(filter, now);
         filter.offsetX = filter.lastX + oldOffset.x - player.x;
         filter.offsetY = filter.lastY + oldOffset.y - player.y;
@@ -324,6 +340,7 @@ function captureRenderCorrections(state: GameState): void {
     const distance = Math.hypot(plane.x - planeFilter.lastX, plane.y - planeFilter.lastY);
     const snapThreshold = PLANE_MAX_STEP_PER_FRAME * planeFrameDelta + 8;
     if (distance > snapThreshold && distance < 1800) {
+      visualCorrectionCount += 1; lastVisualCorrectionDistance = distance; lastVisualCorrectionAt = now;
       const oldOffset = correctionOffset(planeFilter, now);
       planeFilter.offsetX = planeFilter.lastX + oldOffset.x - plane.x;
       planeFilter.offsetY = planeFilter.lastY + oldOffset.y - plane.y;
@@ -544,6 +561,8 @@ let muzzleTrackingInitialized = false;
 const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol', carbine: 'Carbine', dmr: 'Marksman Rifle', minigun: 'Minigun', launcher: 'Grenade Launcher', grenade: 'Grenade', energy_blaster: 'Energy Blaster' };
 const lootColors: Record<string, string> = { pistol: '#f3c969', rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', carbine: '#d8c85b', dmr: '#b89cf6', minigun: '#f78b67', launcher: '#ed765a', grenade: '#88dd84', energy_blaster: '#5ce7e7', shield: '#4cc6ff', big_shield: '#4c8eff', medkit: '#ff6868', health_pack: '#f68d9d', wood: '#b9844e', ammo: '#e9df9a', ammo_box: '#fff0a0', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
 const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', carbine: 'CARBINE', dmr: 'MARKSMAN RIFLE', minigun: 'MINIGUN', launcher: 'GRENADE LAUNCHER', grenade: 'GRENADE', energy_blaster: 'ENERGY BLASTER', shield: 'SHIELD', big_shield: 'BIG SHIELD', medkit: 'MEDKIT', health_pack: 'HEALTH PACK', wood: 'WOOD', ammo: 'AMMO', ammo_box: 'AMMO BOX', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
+const rarityColors: Record<string, string> = { common: '#d4dfd1', uncommon: '#69d38e', rare: '#57b7ff', epic: '#c084fc', legendary: '#ffcf4a' };
+const poiColors: Record<string, string> = { market: '#f3d15a', snow_town: '#c7ebff', forest_village: '#93e19b', desert_outpost: '#e9ba70', harbor: '#74d5ec', quarry: '#bbc2c8', research_site: '#c7a1ff', airfield: '#fff0a6' };
 
 type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun' | 'minigun';
 type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number; baseVolume: number; url: string };
@@ -788,6 +807,115 @@ function sampleRuntimeTelemetry(game: { inspect?: () => unknown }, countRendered
   }
 }
 
+type CareerProfile = { wins: number; matches: number; totalKills: number; totalDamage: number; bestKills: number; bestDamage: number; poiVisits: number; lootFinds: number; vehicleTicks: number; unlockedTitles: string[] };
+const CAREER_STORAGE_KEY = 'fortmodd.career.v1';
+const EMPTY_CAREER: CareerProfile = { wins: 0, matches: 0, totalKills: 0, totalDamage: 0, bestKills: 0, bestDamage: 0, poiVisits: 0, lootFinds: 0, vehicleTicks: 0, unlockedTitles: [] };
+function loadCareerProfile(): CareerProfile {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CAREER_STORAGE_KEY) ?? '{}') as Partial<CareerProfile>;
+    return { wins: Math.max(0, parsed.wins ?? 0), matches: Math.max(0, parsed.matches ?? 0), totalKills: Math.max(0, parsed.totalKills ?? 0), totalDamage: Math.max(0, parsed.totalDamage ?? 0), bestKills: Math.max(0, parsed.bestKills ?? 0), bestDamage: Math.max(0, parsed.bestDamage ?? 0), poiVisits: Math.max(0, parsed.poiVisits ?? 0), lootFinds: Math.max(0, parsed.lootFinds ?? 0), vehicleTicks: Math.max(0, parsed.vehicleTicks ?? 0), unlockedTitles: Array.isArray(parsed.unlockedTitles) ? parsed.unlockedTitles.filter((v): v is string => typeof v === 'string') : [] };
+  } catch { return { ...EMPTY_CAREER }; }
+}
+let careerProfile = loadCareerProfile();
+let careerPlayerId = '';
+let careerRound = -1;
+let lastCareerServerWins = 0;
+let lastCareerKills = 0;
+let lastCareerDamage = 0;
+let careerRoundKills = 0;
+let careerRoundDamage = 0;
+let careerPoiRound = new Set<string>();
+let careerLootSnapshot = '';
+let careerLastPersistAt = 0;
+let careerVehicleFrame = -1;
+function unlockCareerTitles(): void {
+  if (!Array.isArray(careerProfile.unlockedTitles)) careerProfile.unlockedTitles = [];
+  const unlocks: Array<[string, boolean]> = [['Trailblazer', careerProfile.poiVisits >= 5], ['Scavenger', careerProfile.lootFinds >= 25], ['Driver', careerProfile.vehicleTicks >= 600], ['Champion', careerProfile.wins >= 3], ['Veteran', careerProfile.matches >= 10]];
+  for (const [title, unlocked] of unlocks) if (unlocked && !careerProfile.unlockedTitles.includes(title)) careerProfile.unlockedTitles.push(title);
+}
+function saveCareerProfile(): void { try { localStorage.setItem(CAREER_STORAGE_KEY, JSON.stringify(careerProfile)); } catch { /* Private mode or storage limits: career tracking remains available for this session. */ } }
+function updateCareerProgress(state: GameState, localId: string): void {
+  const player = state.players?.[localId];
+  if (!player) return;
+  const currentWins = Math.max(0, player.wins ?? 0);
+  if (careerPlayerId !== localId) {
+    careerPlayerId = localId;
+    careerRound = state.round ?? 0;
+    lastCareerServerWins = currentWins;
+    lastCareerKills = Math.max(0, player.kills ?? 0);
+    lastCareerDamage = Math.max(0, player.damageDealt ?? 0);
+    careerRoundKills = lastCareerKills;
+    careerRoundDamage = lastCareerDamage;
+    careerProfile.wins = Math.max(careerProfile.wins, currentWins);
+    saveCareerProfile();
+    return;
+  }
+  let changed = false;
+  if ((state.round ?? 0) !== careerRound) {
+    careerPoiRound = new Set<string>();
+    if (careerRound > 0 && (state.round ?? 0) > careerRound) {
+      careerProfile.matches += 1;
+      careerProfile.bestKills = Math.max(careerProfile.bestKills, careerRoundKills);
+      careerProfile.bestDamage = Math.max(careerProfile.bestDamage, careerRoundDamage);
+      changed = true;
+    }
+    careerRound = state.round ?? 0;
+    lastCareerKills = Math.max(0, player.kills ?? 0);
+    lastCareerDamage = Math.max(0, player.damageDealt ?? 0);
+    careerRoundKills = lastCareerKills;
+    careerRoundDamage = lastCareerDamage;
+  } else {
+    const kills = Math.max(0, player.kills ?? 0);
+    const damage = Math.max(0, player.damageDealt ?? 0);
+    if (kills < lastCareerKills || damage < lastCareerDamage) {
+      lastCareerKills = kills; lastCareerDamage = damage;
+    } else {
+      if (kills > lastCareerKills) { careerProfile.totalKills += kills - lastCareerKills; lastCareerKills = kills; changed = true; }
+      if (damage > lastCareerDamage) { careerProfile.totalDamage += damage - lastCareerDamage; lastCareerDamage = damage; changed = true; }
+    }
+    careerRoundKills = Math.max(careerRoundKills, kills);
+    careerRoundDamage = Math.max(careerRoundDamage, damage);
+    careerProfile.bestKills = Math.max(careerProfile.bestKills, careerRoundKills);
+    careerProfile.bestDamage = Math.max(careerProfile.bestDamage, careerRoundDamage);
+  }
+  if (currentWins < lastCareerServerWins) lastCareerServerWins = currentWins;
+  else if (currentWins > lastCareerServerWins) {
+    careerProfile.wins += currentWins - lastCareerServerWins;
+    lastCareerServerWins = currentWins;
+    changed = true;
+  }
+  for (const poi of state.pois ?? []) {
+    if (Math.hypot(player.x - poi.x, player.y - poi.y) <= (poi.radius ?? 250) * 0.55 && !careerPoiRound.has(poi.id)) {
+      careerPoiRound.add(poi.id); careerProfile.poiVisits += 1; changed = true;
+    }
+  }
+  if (player.vehicleId && (state.frame ?? 0) !== careerVehicleFrame) {
+    careerProfile.vehicleTicks += 1; careerVehicleFrame = state.frame ?? 0; changed = true;
+  }
+  const lootSnapshot = JSON.stringify({ weapons: (player.weapons ?? []).map((w) => w ? [w.type, w.ammo, w.reserve] : null), health: player.health, shield: player.shield, wood: player.wood, coins: player.coins, speed: player.speedBoostFrames, guard: player.stormGuardFrames, magnet: player.magnetFrames });
+  if (careerLootSnapshot && lootSnapshot !== careerLootSnapshot) {
+    try {
+      const before = JSON.parse(careerLootSnapshot) as { weapons: Array<[string, number, number] | null>; health: number; shield: number; wood: number; coins: number; speed: number; guard: number; magnet: number };
+      const after = JSON.parse(lootSnapshot) as typeof before;
+      const gained = after.weapons.some((w, i) => !!w && (!before.weapons[i] || w[0] !== before.weapons[i]?.[0] || w[2] > (before.weapons[i]?.[2] ?? 0))) || after.health > before.health || after.shield > before.shield || after.wood > before.wood || after.coins > before.coins || after.speed > before.speed || after.guard > before.guard || after.magnet > before.magnet;
+      if (gained) { careerProfile.lootFinds += 1; changed = true; }
+    } catch { /* Ignore a damaged browser-local stats snapshot. */ }
+  }
+  careerLootSnapshot = lootSnapshot;
+  unlockCareerTitles();
+  if (changed && performance.now() - careerLastPersistAt > 1000) { saveCareerProfile(); careerLastPersistAt = performance.now(); }
+}
+function updateSimulationTelemetry(state: GameState): void {
+  const frame = state.frame ?? 0;
+  if (frame !== lastSimFrameSeen) { simFramesSinceSample += Math.max(1, Math.min(20, frame - (lastSimFrameSeen < 0 ? frame - 1 : lastSimFrameSeen))); lastSimFrameSeen = frame; }
+  const now = performance.now();
+  if (now - simRateSampleStartedAt >= 1000) {
+    displayedSimHz = Math.round(simFramesSinceSample * 1000 / Math.max(1, now - simRateSampleStartedAt));
+    simFramesSinceSample = 0;
+    simRateSampleStartedAt = now;
+  }
+}
+
 function drawTelemetry(c: CanvasRenderingContext2D, width: number): void {
   const mw = width < 520 ? 128 : 174;
   const mh = mw * WORLD_H / WORLD_W;
@@ -809,6 +937,26 @@ function drawTelemetry(c: CanvasRenderingContext2D, width: number): void {
   c.beginPath(); c.arc(x + half + 4, y + panelH / 2, 2.3, 0, Math.PI * 2); c.fill();
   c.fillStyle = '#eef7e8';
   c.fillText(`MS ${networkPingMs === null ? '--' : networkPingMs}`, x + half + 10, y + panelH / 2);
+  c.restore();
+}
+
+function drawDebugOverlay(c: CanvasRenderingContext2D, state: GameState, width: number): void {
+  if (!debugOverlayEnabled) return;
+  const totalEntities = (state.obstacles?.length ?? 0) + (state.loot?.length ?? 0) + (state.vehicles?.length ?? 0) + (state.npcs?.length ?? 0) + (state.players ? Object.keys(state.players).length : 0);
+  const lines = [
+    `FORTMODD DEBUG • F3 TO HIDE`,
+    `FPS ${displayedFps || '--'}  PING ${networkPingMs === null ? '--' : networkPingMs + 'ms'}  SIM ${displayedSimHz || '--'} Hz`,
+    `RENDER ${lastRenderDurationMs.toFixed(2)}ms  FRAME ${state.frame ?? 0}  ROUND ${state.round ?? 0}`,
+    `VISIBLE O ${lastRenderCounts.obstacles}/${state.obstacles?.length ?? 0}  L ${lastRenderCounts.loot}/${state.loot?.length ?? 0}  W ${lastRenderCounts.walls}/${state.walls?.length ?? 0}`,
+    `PLAYERS ${lastRenderCounts.players}/${Object.keys(state.players ?? {}).length}  VEH ${lastRenderCounts.vehicles}/${state.vehicles?.length ?? 0}  NPC ${lastRenderCounts.npcs}/${state.npcs?.length ?? 0}`,
+    `ENTITIES ${totalEntities}  BULLETS ${state.bullets?.length ?? 0}  PARTICLES ${state.debris?.length ?? 0}  PREDICT WORLD`,
+    `POSITION CORRECTIONS ${visualCorrectionCount}  LAST ${lastVisualCorrectionDistance.toFixed(1)}u / ${lastVisualCorrectionAt ? Math.round(performance.now() - lastVisualCorrectionAt) + 'ms ago' : 'none'}`,
+  ];
+  const boxW = Math.min(350, width - 24); const boxH = 18 + lines.length * 16;
+  c.save(); c.fillStyle = 'rgba(4,12,8,.91)'; roundRect(c, 12, 150, boxW, boxH, 8); c.fill();
+  c.strokeStyle = 'rgba(118,221,143,.7)'; c.lineWidth = 1; c.stroke();
+  c.font = '10px ui-monospace, SFMono-Regular, Consolas, monospace'; c.textAlign = 'left'; c.textBaseline = 'middle';
+  lines.forEach((line, i) => { c.fillStyle = i === 0 ? '#9ce4a5' : '#edf4e8'; c.fillText(line, 22, 166 + i * 16, boxW - 20); });
   c.restore();
 }
 
@@ -1018,7 +1166,8 @@ function buildingWallRects(building: Obstacle): Rect[] {
     const innerY = y + h * 0.80;
     walls.push({ x: x + t, y: innerY, w: Math.max(0, w * 0.30 - t), h: t }, { x: x + w * 0.70, y: innerY, w: Math.max(0, w * 0.30 - t), h: t });
   }
-  return walls.filter((wall) => wall.w > 1 && wall.h > 1);
+  const destroyed = new Set(building.destroyedParts ?? []);
+  return walls.filter((wall, index) => wall.w > 1 && wall.h > 1 && !destroyed.has(index));
 }
 
 function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number, camY: number, width: number, height: number, zoom: number): void {
@@ -1279,12 +1428,16 @@ function drawChest(c: CanvasRenderingContext2D, chest: Chest): void {
 function drawLoot(c: CanvasRenderingContext2D, item: Loot, frame: number): void {
   const pulse = Math.sin(frame * .12 + item.x) * 2;
   const color = lootColors[item.type] ?? '#fff';
+  const rarity = item.rarity ?? (['energy_blaster'].includes(item.type) ? 'legendary' : ['sniper', 'minigun', 'launcher'].includes(item.type) ? 'epic' : ['dmr', 'heavy_pistol', 'storm_guard', 'magnet', 'speed_boost', 'grenade'].includes(item.type) ? 'rare' : ['rifle', 'carbine', 'shotgun', 'burst', 'big_shield', 'health_pack', 'medkit'].includes(item.type) ? 'uncommon' : 'common');
+  const rarityColor = rarityColors[rarity] ?? '#d4dfd1';
   c.fillStyle = 'rgba(29,47,28,.25)'; c.beginPath(); c.ellipse(item.x, item.y + 7, 15, 7, 0, 0, Math.PI * 2); c.fill();
+  if (rarity === 'rare' || rarity === 'epic' || rarity === 'legendary') { c.save(); c.shadowColor = rarityColor; c.shadowBlur = rarity === 'legendary' ? 15 : 9; c.strokeStyle = rarityColor; c.lineWidth = 2; c.beginPath(); c.arc(item.x, item.y + pulse, 13 + (rarity === 'legendary' ? Math.sin(frame * .1) * 1.5 : 0), 0, Math.PI * 2); c.stroke(); c.restore(); }
   c.fillStyle = color; c.beginPath(); c.arc(item.x, item.y + pulse, 10, 0, Math.PI * 2); c.fill();
-  c.strokeStyle = '#fff4d6'; c.lineWidth = 2; c.stroke();
+  c.strokeStyle = rarityColor; c.lineWidth = rarity === 'legendary' ? 3 : 2; c.stroke();
   c.fillStyle = '#29351e'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  const glyph = item.type === 'medkit' ? '+' : item.type === 'shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' ? 'A' : item.type === 'speed_boost' ? '⚡' : item.type === 'storm_guard' ? 'G' : item.type === 'coin' ? '$' : item.type === 'magnet' ? 'M' : item.type === 'sniper' ? 'N' : item.type === 'heavy_pistol' ? 'H' : item.type === 'burst' ? 'B' : item.type === 'smg' ? 'M' : '✦';
+  const glyph = item.type === 'medkit' || item.type === 'health_pack' ? '+' : item.type === 'shield' || item.type === 'big_shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' || item.type === 'ammo_box' ? 'A' : item.type === 'speed_boost' ? '⚡' : item.type === 'storm_guard' ? 'G' : item.type === 'coin' ? '$' : item.type === 'magnet' ? 'M' : item.type === 'sniper' ? 'N' : item.type === 'heavy_pistol' ? 'H' : item.type === 'burst' ? 'B' : item.type === 'smg' ? 'M' : '✦';
   c.fillText(glyph, item.x, item.y + pulse + .5);
+  if (rarity === 'epic' || rarity === 'legendary') { c.fillStyle = rarityColor; c.font = '900 7px system-ui'; c.fillText(rarity === 'legendary' ? '★' : '◆', item.x + 11, item.y - 10 + pulse); }
 }
 
 function buildTileAtCursor(worldX: number, worldY: number): Rect {
@@ -1427,6 +1580,15 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
   c.fillStyle = '#e9c6a0'; c.fillRect(1, -6, 8, 3); c.fillRect(1, 3, 8, 3);
   c.restore();
   c.textAlign = 'center'; c.textBaseline = 'bottom'; c.font = player.id === localId ? 'bold 12px system-ui' : '11px system-ui';
+  // Career titles are browser-local cosmetics until the SDK exposes server-backed profiles.
+  if (player.id === localId && careerProfile.unlockedTitles.length > 0) {
+    const title = careerProfile.unlockedTitles[careerProfile.unlockedTitles.length - 1].toUpperCase();
+    const badgeWidth = Math.max(48, Math.min(116, title.length * 5.2 + 16));
+    c.fillStyle = 'rgba(18,31,20,.88)'; roundRect(c, player.x - badgeWidth / 2, player.y - 43, badgeWidth, 11, 4); c.fill();
+    c.strokeStyle = 'rgba(245,212,94,.85)'; c.lineWidth = 0.8; c.stroke();
+    c.fillStyle = '#f5d45e'; c.font = 'bold 7px system-ui'; c.fillText(title, player.x, player.y - 34);
+    c.font = 'bold 12px system-ui';
+  }
   c.fillStyle = 'rgba(20,37,25,.72)'; c.fillText(player.name || 'Player', player.x + 1, player.y - 20 + 1);
   c.fillStyle = player.id === localId ? '#fff5bd' : '#f3f6ec'; c.fillText(player.name || 'Player', player.x, player.y - 20);
   c.fillStyle = 'rgba(20,30,22,.75)'; c.fillRect(player.x - 15, player.y - 17, 30, 3);
@@ -1457,6 +1619,95 @@ function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void
   c.beginPath(); c.arc(storm.x, storm.y, storm.radius, 0, Math.PI * 2); c.stroke();
   c.strokeStyle = 'rgba(255,255,255,.25)'; c.lineWidth = 1.5;
   c.beginPath(); c.arc(storm.x, storm.y, storm.radius - 5, 0, Math.PI * 2); c.stroke();
+}
+
+function drawPOIMarkers(c: CanvasRenderingContext2D, state: GameState, view: WorldViewport, camX: number, camY: number): void {
+  for (const poi of state.pois ?? []) {
+    if (!isWorldPointVisible(view, poi.x, poi.y, poi.radius)) continue;
+    const color = poiColors[poi.kind] ?? '#f3d15a';
+    const near = Math.hypot(poi.x - camX, poi.y - camY) < 900;
+    c.save(); c.globalAlpha = 0.8;
+    c.strokeStyle = color; c.lineWidth = 2; c.beginPath(); c.arc(poi.x, poi.y, 15, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = 'rgba(10,25,17,.72)'; roundRect(c, poi.x - 7, poi.y - 7, 14, 14, 4); c.fill();
+    c.fillStyle = color; c.font = '900 10px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    const glyph = poi.kind === 'harbor' ? '⚓' : poi.kind === 'airfield' ? '✈' : poi.kind === 'quarry' ? '◆' : poi.kind === 'research_site' ? '+' : poi.kind === 'snow_town' ? '❄' : poi.kind === 'desert_outpost' ? 'D' : poi.kind === 'forest_village' ? 'F' : 'M';
+    c.fillText(glyph, poi.x, poi.y + .5);
+    if (near) {
+      c.font = '800 10px system-ui';
+      const labelW = Math.min(190, Math.max(72, poi.name.length * 6.2 + 16));
+      c.fillStyle = 'rgba(8,20,13,.8)'; roundRect(c, poi.x - labelW / 2, poi.y - 34, labelW, 17, 5); c.fill();
+      c.fillStyle = '#f3f7e9'; c.fillText(poi.name.toUpperCase(), poi.x, poi.y - 25, labelW - 8);
+    }
+    c.restore();
+  }
+}
+
+function drawVehicle(c: CanvasRenderingContext2D, vehicle: Vehicle): void {
+  const color = vehicle.kind === 'boat' ? '#5a9eac' : vehicle.kind === 'bus' ? '#d4b55b' : vehicle.kind === 'truck' ? '#658a6d' : '#8a9da2';
+  const length = vehicle.kind === 'bus' ? 66 : vehicle.kind === 'truck' ? 56 : vehicle.kind === 'boat' ? 56 : 44;
+  const width = vehicle.kind === 'bus' ? 30 : vehicle.kind === 'truck' ? 27 : vehicle.kind === 'boat' ? 25 : 23;
+  c.save(); c.translate(vehicle.x, vehicle.y); c.rotate(vehicle.angle);
+  c.fillStyle = 'rgba(0,0,0,.25)'; roundRect(c, -length/2 + 3, -width/2 + 5, length, width, 6); c.fill();
+  if (vehicle.kind === 'boat') {
+    c.fillStyle = '#274e5b'; c.beginPath(); c.moveTo(-length/2, -width/2); c.lineTo(length/2 - 7, -width/2); c.lineTo(length/2, 0); c.lineTo(length/2 - 7, width/2); c.lineTo(-length/2, width/2); c.closePath(); c.fill();
+    c.fillStyle = color; c.fillRect(-length/2 + 4, -width/2 + 4, length - 15, width - 8);
+    c.fillStyle = '#deeff0'; c.fillRect(-3, -width/2 + 3, 13, width - 6);
+  } else {
+    c.fillStyle = '#18231d';
+    for (const wx of [-length/2 + 9, length/2 - 11]) { c.fillRect(wx, -width/2 - 2, 7, 5); c.fillRect(wx, width/2 - 3, 7, 5); }
+    c.fillStyle = color; roundRect(c, -length/2, -width/2, length, width, 5); c.fill();
+    c.fillStyle = '#9dc3c7'; roundRect(c, -length/2 + length * .48, -width/2 + 4, length * .25, width - 8, 3); c.fill();
+    c.fillStyle = '#e4d9a6'; c.fillRect(length/2 - 5, -width/2 + 4, 3, 5); c.fillRect(length/2 - 5, width/2 - 9, 3, 5);
+  }
+  if (vehicle.driverId) { c.fillStyle = '#f4d57b'; c.beginPath(); c.arc(-length * .13, 0, 5, 0, Math.PI*2); c.fill(); }
+  if (vehicle.passengers.length) { c.fillStyle = '#bce8a6'; c.beginPath(); c.arc(-length * .28, 0, 4, 0, Math.PI*2); c.fill(); }
+  c.strokeStyle = 'rgba(10,20,14,.85)'; c.lineWidth = 2; roundRect(c, -length/2, -width/2, length, width, 5); c.stroke();
+  c.restore();
+  if (vehicle.hp < vehicle.maxHp * .8) {
+    const bw = length; const bx = vehicle.x - bw/2; const by = vehicle.y + width/2 + 8;
+    c.fillStyle = 'rgba(10,20,14,.8)'; c.fillRect(bx, by, bw, 4);
+    c.fillStyle = vehicle.hp < vehicle.maxHp * .3 ? '#ff756a' : '#a8d76f'; c.fillRect(bx + 1, by + 1, (bw - 2) * Math.max(0, vehicle.hp / vehicle.maxHp), 2);
+  }
+}
+
+function drawNPC(c: CanvasRenderingContext2D, npc: NPC, frame: number): void {
+  const color = npc.kind === 'guard' ? '#d5a65f' : npc.kind === 'merchant' ? '#69c6aa' : '#93bbd9';
+  const bob = Math.sin(frame * .08 + npc.x) * .9;
+  c.save(); c.translate(npc.x, npc.y + bob); c.rotate(npc.angle);
+  c.fillStyle = 'rgba(0,0,0,.23)'; c.beginPath(); c.ellipse(1, 8, 12, 6, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = color; roundRect(c, -7, -5, 15, 17, 5); c.fill();
+  c.fillStyle = '#f0c4a0'; c.beginPath(); c.arc(2, -6, 6, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#33443b'; c.fillRect(-3, -13, 10, 4);
+  c.strokeStyle = 'rgba(15,25,18,.8)'; c.lineWidth = 1.5; roundRect(c, -7, -5, 15, 17, 5); c.stroke();
+  c.restore();
+  c.fillStyle = 'rgba(5,15,10,.75)'; c.fillRect(npc.x - 17, npc.y - 22, 34, 3);
+  c.fillStyle = npc.kind === 'guard' ? '#e6b66b' : npc.kind === 'merchant' ? '#68d5ae' : '#a9cfe8'; c.fillRect(npc.x - 16, npc.y - 21, 32 * Math.max(0, npc.health / Math.max(1, npc.maxHealth)), 1.5);
+  c.fillStyle = '#f5f4e9'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'bottom'; c.fillText(npc.name, npc.x, npc.y - 24);
+  if (npc.kind === 'merchant') { c.fillStyle = '#f7db79'; c.font = '900 9px system-ui'; c.fillText('10¢', npc.x, npc.y + 23); }
+}
+
+function drawFallenTree(c: CanvasRenderingContext2D, tree: FallenTree): void {
+  const fade = Math.min(1, tree.life / 24);
+  c.save(); c.globalAlpha = fade; c.translate(tree.x, tree.y); c.rotate(tree.angle);
+  c.strokeStyle = 'rgba(22,53,29,.35)'; c.lineWidth = tree.radius * 1.55; c.lineCap = 'round'; c.beginPath(); c.moveTo(-tree.length * .52 + 3, 7); c.lineTo(tree.length * .52 + 3, 7); c.stroke();
+  c.strokeStyle = '#795337'; c.lineWidth = tree.radius; c.beginPath(); c.moveTo(-tree.length * .52, 0); c.lineTo(tree.length * .52, 0); c.stroke();
+  c.strokeStyle = '#4b7542'; c.lineWidth = Math.max(3, tree.radius * .42);
+  for (const t of [-.32, -.05, .22, .4]) { c.beginPath(); c.moveTo(tree.length * t, 0); c.lineTo(tree.length * t - tree.length * .11, tree.radius * (t % .2 === 0 ? -1 : 1)); c.stroke(); }
+  c.fillStyle = '#bd9563'; c.beginPath(); c.arc(tree.length * .52, 0, tree.radius * .62, 0, Math.PI * 2); c.fill();
+  c.restore();
+}
+
+function drawEnvironmentalDamage(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
+  if (obstacle.hp === undefined || obstacle.maxHp === undefined || obstacle.maxHp <= 0) return;
+  const ratio = obstacle.hp / obstacle.maxHp;
+  if (ratio > 0.68) return;
+  const w = obstacle.w ?? ((obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') ? (obstacle.r ?? 14) * 2 : 60);
+  const h = obstacle.h ?? ((obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') ? (obstacle.r ?? 14) * 2 : 60);
+  const cx = obstacle.x + w / 2; const cy = obstacle.y + h / 2;
+  c.save(); c.strokeStyle = ratio < .34 ? 'rgba(45,27,21,.72)' : 'rgba(45,27,21,.48)'; c.lineWidth = ratio < .34 ? 2.2 : 1.4;
+  c.beginPath(); c.moveTo(cx - w * .18, cy - h * .2); c.lineTo(cx - w * .06, cy - h * .04); c.lineTo(cx - w * .16, cy + h * .08); c.lineTo(cx - w * .02, cy + h * .24);
+  if (ratio < .34) { c.moveTo(cx + w * .16, cy - h * .22); c.lineTo(cx + w * .04, cy - h * .05); c.lineTo(cx + w * .18, cy + h * .08); c.lineTo(cx + w * .08, cy + h * .22); }
+  c.stroke(); c.restore();
 }
 
 function drawDynamicEvent(c: CanvasRenderingContext2D, state: GameState): void {
@@ -1519,6 +1770,24 @@ function drawDynamicEvent(c: CanvasRenderingContext2D, state: GameState): void {
     c.strokeStyle = 'rgba(213,255,219,.55)'; c.lineWidth = 1.5; c.beginPath(); c.arc(event.x, event.y, event.radius * 0.78, 0, Math.PI * 2); c.stroke();
     c.restore(); return;
   }
+  if (event.kind === 'rain' || event.kind === 'fog') {
+    c.save();
+    const fog = event.kind === 'fog';
+    c.fillStyle = fog ? `rgba(190,205,205,${0.11 + pulse * 0.05})` : `rgba(85,147,190,${0.07 + pulse * 0.025})`;
+    c.beginPath(); c.arc(event.x, event.y, event.radius, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = fog ? `rgba(207,222,218,${0.35 + pulse * .2})` : `rgba(133,202,239,${0.45 + pulse * .18})`;
+    c.lineWidth = 3; c.setLineDash([12, 10]); c.beginPath(); c.arc(event.x, event.y, event.radius - 4, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+    for (let i = 0; i < (fog ? 24 : 70); i += 1) {
+      const seed = i * 2.399963229728653;
+      const radial = (0.14 + ((i * 37) % 83) / 100) * event.radius;
+      const drift = time * (fog ? 0.22 : 1.9);
+      const px = event.x + Math.cos(seed + drift * .004) * radial;
+      const py = event.y + Math.sin(seed * 1.7 + drift * .009) * radial;
+      if (fog) { c.fillStyle = 'rgba(232,241,237,.13)'; c.beginPath(); c.ellipse(px, py, 26 + (i % 5) * 8, 8 + (i % 4) * 2, seed, 0, Math.PI * 2); c.fill(); }
+      else { c.strokeStyle = 'rgba(197,231,249,.55)'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(px, py); c.lineTo(px - 5, py + 15); c.stroke(); }
+    }
+    c.restore(); return;
+  }
   c.save();
   const snow = event.kind === 'snowfall';
   c.fillStyle = snow ? 'rgba(216,240,255,.12)' : 'rgba(209,166,90,.15)';
@@ -1548,7 +1817,9 @@ function drawDynamicEventHud(c: CanvasRenderingContext2D, state: GameState, widt
   } else if (event.kind === 'loot_surge') label = `LOOT SURGE • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   else if (event.kind === 'loot_convoy') label = `LOOT CONVOY • SUPPLIES ON ROUTE • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   else if (event.kind === 'sandstorm') label = `SANDSTORM • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
-  else label = `SNOW SQUALL • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  else if (event.kind === 'snowfall') label = `SNOWFALL • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  else if (event.kind === 'rain') label = `RAIN FRONT • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  else label = `FOG BANK • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   const cardW = Math.min(340, width - 24); const x = (width - cardW) / 2; const y = 42;
   c.save(); c.fillStyle = 'rgba(14,28,21,.90)'; roundRect(c, x, y, cardW, 26, 7); c.fill();
   c.strokeStyle = event.kind === 'loot_surge' ? 'rgba(122,255,177,.8)' : event.kind === 'snowfall' ? 'rgba(199,234,255,.8)' : event.kind === 'sandstorm' ? 'rgba(232,194,124,.8)' : 'rgba(255,218,97,.8)';
@@ -1658,6 +1929,20 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
   c.fillStyle = 'rgba(15,31,22,.92)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 116, 9); c.fill();
   c.drawImage(getMinimapBase(state, mw, mh), x, y, mw, mh);
 
+  for (const poi of state.pois ?? []) {
+    const mx = x + poi.x / WORLD_W * mw; const my = y + poi.y / WORLD_H * mh;
+    c.fillStyle = poiColors[poi.kind] ?? '#f3d15a'; c.beginPath(); c.arc(mx, my, 2.1, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(6,17,11,.85)'; c.lineWidth = .7; c.stroke();
+  }
+  for (const vehicle of state.vehicles ?? []) {
+    const mx = x + vehicle.x / WORLD_W * mw; const my = y + vehicle.y / WORLD_H * mh;
+    c.fillStyle = vehicle.kind === 'boat' ? '#65d9ee' : '#efedcd'; c.fillRect(mx - 1.3, my - 1.3, 2.6, 2.6);
+  }
+  for (const npc of state.npcs ?? []) {
+    const mx = x + npc.x / WORLD_W * mw; const my = y + npc.y / WORLD_H * mh;
+    c.fillStyle = npc.kind === 'guard' ? '#db9d59' : npc.kind === 'merchant' ? '#52d0a0' : '#a4c4db'; c.fillRect(mx - 1, my - 1, 2, 2);
+  }
+
   for (const item of state.loot ?? []) {
     const mx = x + (item.x / WORLD_W) * mw;
     const my = y + (item.y / WORLD_H) * mh;
@@ -1713,15 +1998,34 @@ function drawBar(c: CanvasRenderingContext2D, x: number, y: number, w: number, h
   c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(`${label} ${Math.round(value)}`, x + 7, y + h / 2);
 }
 
+function drawCareerChallenges(c: CanvasRenderingContext2D, width: number, height: number): void {
+  const rows = [
+    { label: 'VISIT 5 LOCATIONS', current: careerProfile.poiVisits, target: 5, done: careerProfile.poiVisits >= 5 },
+    { label: 'FIND 25 LOOTS', current: careerProfile.lootFinds, target: 25, done: careerProfile.lootFinds >= 25 },
+    { label: 'DRIVE 30 SECONDS', current: Math.floor(careerProfile.vehicleTicks / 20), target: 30, done: careerProfile.vehicleTicks >= 600 },
+  ];
+  const w = width < 520 ? 145 : 174; const x = width < 520 ? 10 : 18; const y = height - (width < 520 ? 232 : 152); const h = 75;
+  c.save(); c.fillStyle = 'rgba(12,25,18,.78)'; roundRect(c, x, y, w, h, 7); c.fill();
+  c.fillStyle = '#f4df8a'; c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('CAREER CHALLENGES', x + 7, y + 6);
+  rows.forEach((row, i) => {
+    const ry = y + 20 + i * 17;
+    c.fillStyle = row.done ? '#8be29b' : '#e5eee1'; c.font = '8px system-ui'; c.fillText(`${row.done ? '✓' : '○'} ${row.label}`, x + 7, ry, w - 14);
+    c.fillStyle = 'rgba(220,230,217,.18)'; roundRect(c, x + 7, ry + 9, w - 14, 3, 2); c.fill();
+    c.fillStyle = row.done ? '#8be29b' : '#7cc6e8'; roundRect(c, x + 7, ry + 9, (w - 14) * Math.min(1, row.current / row.target), 3, 2); c.fill();
+  });
+  c.restore();
+}
+
 function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player | undefined, width: number, height: number): void {
   const left = 18;
   const top = 78;
   if (!player) return;
   drawBar(c, left, top, 166, 18, player.health, '#58cb63', 'HP');
   drawBar(c, left, top + 23, 166, 18, player.shield, '#4faeff', 'SHIELD');
-  c.fillStyle = 'rgba(16,32,22,.76)'; roundRect(c, left, top + 49, 166, 37, 6); c.fill();
-  c.font = 'bold 11px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillStyle = '#fff'; c.fillText(`ELIMS  ${player.kills}   •   COINS ${player.coins ?? 0}`, left + 9, top + 62);
+  c.fillStyle = 'rgba(16,32,22,.76)'; roundRect(c, left, top + 49, 188, 54, 6); c.fill();
+  c.fillText(`ELIMS  ${player.kills}   •   COINS ${player.coins ?? 0}`, left + 9, top + 62);
   c.fillStyle = '#d3ddcb'; c.font = '10px system-ui'; c.fillText(`DEATHS  ${player.deaths}`, left + 9, top + 76);
+  c.fillStyle = '#f6df87'; c.font = 'bold 9px system-ui'; c.fillText(`CAREER W ${careerProfile.wins} • M ${careerProfile.matches} • K ${careerProfile.totalKills}`, left + 9, top + 91);
 
   const slots = player.weapons ?? [];
   const slotW = 76;
@@ -1744,11 +2048,23 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
   c.fillStyle = '#d9e5d0'; c.font = 'bold 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(`WOOD  ${player.wood}`, width - 186, height - 62);
   c.fillStyle = '#bde3a7'; c.fillRect(width - 112, height - 67, 76, 9);
   c.fillStyle = '#85532f'; c.fillRect(width - 109, height - 65, 17, 5); c.fillRect(width - 88, height - 65, 17, 5); c.fillRect(width - 67, height - 65, 17, 5);
+  if (player.vehicleId) {
+    const vehicle = (state.vehicles ?? []).find((v) => v.id === player.vehicleId);
+    if (vehicle) {
+      const panelY = height - 134;
+      c.fillStyle = 'rgba(12,25,18,.88)'; roundRect(c, width - 198, panelY, 178, 44, 7); c.fill();
+      c.fillStyle = '#f4e6ab'; c.font = 'bold 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle';
+      c.fillText(`${vehicle.kind.toUpperCase()} • ${Math.round(vehicle.hp)} HP`, width - 186, panelY + 12);
+      c.fillStyle = '#6b7b67'; roundRect(c, width - 186, panelY + 23, 150, 7, 3); c.fill();
+      c.fillStyle = '#6bb8ed'; roundRect(c, width - 186, panelY + 23, 150 * Math.max(0, vehicle.fuel / Math.max(1, vehicle.maxFuel)), 7, 3); c.fill();
+      c.fillStyle = '#d7e6d0'; c.font = '8px system-ui'; c.fillText(vehicle.driverId === player.id ? 'DRIVING • E TO EXIT' : 'PASSENGER • E TO EXIT', width - 186, panelY + 37);
+    }
+  }
   const buffs: string[] = [];
   if (player.speedBoostFrames > 0) buffs.push(`SPEED ${Math.ceil(player.speedBoostFrames / 20)}s`);
   if (player.stormGuardFrames > 0) buffs.push(`STORM GUARD ${Math.ceil(player.stormGuardFrames / 20)}s`);
   if (player.magnetFrames > 0) buffs.push(`MAGNET ${Math.ceil(player.magnetFrames / 20)}s`);
-  if (buffs.length) { c.fillStyle = 'rgba(15,31,22,.78)'; roundRect(c, left, top + 93, 190, 20 + 15 * buffs.length, 6); c.fill(); c.font = 'bold 9px system-ui'; c.fillStyle = '#fff0a6'; c.textAlign = 'left'; buffs.forEach((buff, i) => c.fillText(buff, left + 8, top + 107 + i * 14)); }
+  if (buffs.length) { c.fillStyle = 'rgba(15,31,22,.78)'; roundRect(c, left, top + 110, 190, 20 + 15 * buffs.length, 6); c.fill(); c.font = 'bold 9px system-ui'; c.fillStyle = '#fff0a6'; c.textAlign = 'left'; buffs.forEach((buff, i) => c.fillText(buff, left + 8, top + 124 + i * 14)); }
 
   const aliveCount = Object.values(state.players).filter((p) => !p.eliminated && p.deadFrames === 0 && p.health > 0).length;
   const seconds = Math.max(0, Math.ceil((600 - state.roundFrame) / 20));
@@ -1870,6 +2186,7 @@ function draw(state: GameState, playerId: string): void {
   ctx!.translate(width / 2 - camX * zoom, height / 2 - camY * zoom);
   ctx!.scale(zoom, zoom);
   drawGround(ctx!, state, camX, camY, width, height, zoom);
+  drawPOIMarkers(ctx!, state, viewport, camX, camY);
   drawStorm(ctx!, state.storm);
   const event = state.dynamicEvent;
   if (event) {
@@ -1882,27 +2199,41 @@ function draw(state: GameState, playerId: string): void {
   const visibleObstacles = sceneSpatialIndexes
     ? querySpatialItems(sceneSpatialIndexes.obstacles, sceneSpatialIndexes.current.obstacles, viewport, 24)
     : (state.obstacles ?? []);
+  let drawnObstacles = 0;
   for (const obstacle of visibleObstacles) {
     if (!isObstacleVisible(viewport, obstacle)) continue;
-    drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle);
+    drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle); drawEnvironmentalDamage(ctx!, obstacle); drawnObstacles += 1;
   }
+  let drawnVehicles = 0;
+  for (const vehicle of state.vehicles ?? []) if (isWorldPointVisible(viewport, vehicle.x, vehicle.y, 70)) { drawVehicle(ctx!, vehicle); drawnVehicles += 1; }
+  let drawnNpcs = 0;
+  for (const npc of state.npcs ?? []) if (isWorldPointVisible(viewport, npc.x, npc.y, 42)) { drawNPC(ctx!, npc, state.frame ?? 0); drawnNpcs += 1; }
+
+  for (const tree of state.fallenTrees ?? []) if (isWorldPointVisible(viewport, tree.x, tree.y, tree.length / 2 + 20)) drawFallenTree(ctx!, tree);
   for (const piece of state.debris ?? []) if (isWorldPointVisible(viewport, piece.x, piece.y, piece.size + 8)) drawDebris(ctx!, piece);
   const visibleChests = sceneSpatialIndexes ? querySpatialItems(sceneSpatialIndexes.chests, sceneSpatialIndexes.current.chests, viewport, 28) : (state.chests ?? []);
   for (const chest of visibleChests) if (isWorldPointVisible(viewport, chest.x, chest.y, 28)) drawChest(ctx!, chest);
   const visibleLoot = sceneSpatialIndexes ? querySpatialItems(sceneSpatialIndexes.loot, sceneSpatialIndexes.current.loot, viewport, 20) : (state.loot ?? []);
-  for (const item of visibleLoot) if (isWorldPointVisible(viewport, item.x, item.y, 20)) drawLoot(ctx!, item, state.frame ?? 0);
+  let drawnLoot = 0;
+  for (const item of visibleLoot) if (isWorldPointVisible(viewport, item.x, item.y, 20)) { drawLoot(ctx!, item, state.frame ?? 0); drawnLoot += 1; }
+  lastRenderCounts.loot = drawnLoot;
   const visibleWalls = sceneSpatialIndexes ? querySpatialItems(sceneSpatialIndexes.walls, sceneSpatialIndexes.current.walls, viewport, 4) : (state.walls ?? []);
-  for (const wall of visibleWalls) if (isWorldRectVisible(viewport, wall.x, wall.y, wall.w, wall.h + 18, 4)) drawWall(ctx!, wall);
+  let drawnWalls = 0;
+  for (const wall of visibleWalls) if (isWorldRectVisible(viewport, wall.x, wall.y, wall.w, wall.h + 18, 4)) { drawWall(ctx!, wall); drawnWalls += 1; }
+  lastRenderCounts.walls = drawnWalls;
   for (const bullet of state.bullets ?? []) if (isWorldPointVisible(viewport, bullet.x, bullet.y, Math.max(28, Math.hypot(bullet.vx, bullet.vy)))) drawBullet(ctx!, bullet);
   for (const explosion of state.explosions ?? []) if (isWorldPointVisible(viewport, explosion.x, explosion.y, explosion.radius + 8)) drawExplosion(ctx!, explosion);
   if (state.plane?.active && isWorldPointVisible(viewport, state.plane.x, state.plane.y, 60)) drawPlane(ctx!, state.plane);
   // Player ordering is stable enough without allocating and sorting the full list on every rendered frame.
   // Draw remotes first and the local avatar last so its presentation remains clear.
+  let drawnPlayers = 0;
   for (const other of Object.values(state.players ?? {})) {
-    if (other.id !== playerId && isWorldPointVisible(viewport, other.x, other.y, 52)) drawPlayer(ctx!, other, playerId);
+    if (other.vehicleId) continue;
+    if (other.id !== playerId && isWorldPointVisible(viewport, other.x, other.y, 52)) { drawPlayer(ctx!, other, playerId); drawnPlayers += 1; }
   }
   const localAvatar = state.players?.[playerId];
-  if (localAvatar && isWorldPointVisible(viewport, localAvatar.x, localAvatar.y, 52)) drawPlayer(ctx!, localAvatar, playerId);
+  if (localAvatar && !localAvatar.vehicleId && isWorldPointVisible(viewport, localAvatar.x, localAvatar.y, 52)) { drawPlayer(ctx!, localAvatar, playerId); drawnPlayers += 1; }
+  lastRenderCounts = { obstacles: drawnObstacles, loot: drawnLoot, walls: drawnWalls, players: drawnPlayers, vehicles: drawnVehicles, npcs: drawnNpcs };
   if (buildModeActive && state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0 && !player.inPlane && !player.parachuting) drawBuildPreview(ctx!, state, player, width, height, camX, camY, zoom);
   for (const flash of muzzleFlashes) if (isWorldPointVisible(viewport, flash.x, flash.y, 48)) drawMuzzleFlash(ctx!, flash);
   ctx!.restore();
@@ -1910,16 +2241,28 @@ function draw(state: GameState, playerId: string): void {
   drawMinimap(ctx!, state, playerId, width);
   drawTelemetry(ctx!, width);
   drawDynamicEventHud(ctx!, state, width);
+  drawDebugOverlay(ctx!, state, width);
   if (state.phase === 'playing') {
     if (player && !player.eliminated) drawHud(ctx!, state, player, width, height);
+    drawCareerChallenges(ctx!, width, height);
     if (player && !player.eliminated && player.deadFrames === 0) {
       let nearby = '';
+      if (player.vehicleId) nearby = 'PRESS E  EXIT VEHICLE • WASD DRIVE';
+      else {
+        let nearestVehicleDistance = 64 * 64;
+        for (const vehicle of state.vehicles ?? []) {
+          const d = (player.x - vehicle.x) ** 2 + (player.y - vehicle.y) ** 2;
+          if (d < nearestVehicleDistance) { nearestVehicleDistance = d; nearby = vehicle.driverId ? `VEHICLE FULL • ${vehicle.kind.toUpperCase()}` : `PRESS E  ENTER ${vehicle.kind.toUpperCase()}`; }
+        }
+        const nearbyMerchant = (state.npcs ?? []).find((npc) => npc.kind === 'merchant' && (player.x - npc.x) ** 2 + (player.y - npc.y) ** 2 < 54 * 54);
+        if (nearbyMerchant && nearestVehicleDistance >= 54 * 54) nearby = (player.coins ?? 0) >= 10 ? `PRESS E  ${nearbyMerchant.name.toUpperCase()} • 10 COINS = HEAL` : `${nearbyMerchant.name.toUpperCase()} • NEED 10 COINS`;
+      }
       let nearestDistance = 112 * 112;
-      for (const chest of state.chests ?? []) {
+      if (!nearby) for (const chest of state.chests ?? []) {
         const d = (player.x - chest.x) ** 2 + (player.y - chest.y) ** 2;
         if (d < nearestDistance) { nearestDistance = d; nearby = 'PRESS E  OPEN CHEST'; }
       }
-      for (const item of state.loot ?? []) {
+      if (!nearby) for (const item of state.loot ?? []) {
         const d = (player.x - item.x) ** 2 + (player.y - item.y) ** 2;
         if (d < nearestDistance) {
           nearestDistance = d;
@@ -2110,7 +2453,9 @@ function renderAnimationFrame(): void {
     sampleRuntimeTelemetry(game, !menuOpen);
     if (!menuOpen) {
       const renderState = makeStableRenderState(state, game.player, performance.now());
+      const renderStartedAt = performance.now();
       draw(renderState, game.player);
+      lastRenderDurationMs = performance.now() - renderStartedAt;
     }
   }
   requestAnimationFrame(renderAnimationFrame);
@@ -2128,6 +2473,8 @@ async function startGame(): Promise<void> {
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
     latestGameState = merged;
+    updateCareerProgress(merged, currentGame!.player);
+    updateSimulationTelemetry(merged);
     captureRenderCorrections(merged);
     refreshSceneSpatialIndexes(merged);
     updateGameAudio(merged, currentGame!.player);
