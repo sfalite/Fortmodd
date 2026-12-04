@@ -1,4 +1,11 @@
-# Fortmodd v23 — Stable Multiplayer & Viewport Culling
+# Fortmodd v24 — Stable Reconciliation & Spatial Rendering
+
+- Kept `predict: 'world'` unchanged. The authoritative/predicted simulation state is never modified for display.
+- Added frame-delta-based visual correction for impossible one-frame position jumps, including the local avatar; ordinary motion is untouched. There is no extra snapshot delay and no velocity extrapolation.
+- The plane uses a separate correction, and everyone aboard shares that same visual offset to prevent passengers swaying independently from the plane.
+- Building placement cursor coordinates follow the same visual camera correction, so the preview remains aligned while a large correction fades.
+- Kept spatial viewport culling and strengthened the spatial-index fingerprint to detect IDs or bucket changes throughout a collection, including moved loot crossing cells.
+- Reduced simulation allocations by reusing the sorted player ID list for collision checks and projectile/explosion checks instead of sorting/copying player and obstacle arrays repeatedly.
 
 - Kept `predict: 'world'` unchanged.
 - Removed the extra client-side snapshot interpolation/extrapolation layer that caused remote players and airplane riders to sway, drift, or visually reverse during state reconciliation.

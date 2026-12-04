@@ -268,7 +268,7 @@ function hasLineOfSightToChest(state: FortmoddState, player: Player, chest: Ches
   return true;
 }
 
-function positionBlocked(state: FortmoddState, x: number, y: number, radius: number, ignorePlayerId?: string): boolean {
+function positionBlocked(state: FortmoddState, x: number, y: number, radius: number, ignorePlayerId?: string, playerIds?: string[]): boolean {
   if (x < LAND_MARGIN + radius || y < LAND_MARGIN + radius || x > WORLD_W - LAND_MARGIN - radius || y > WORLD_H - LAND_MARGIN - radius) return true;
 
   for (const obstacle of state.obstacles) {
@@ -279,7 +279,8 @@ function positionBlocked(state: FortmoddState, x: number, y: number, radius: num
     if (circleTouchesRect(x, y, radius, wall)) return true;
   }
 
-  for (const id of Object.keys(state.players).sort()) {
+  const orderedPlayerIds = playerIds ?? Object.keys(state.players).sort();
+  for (const id of orderedPlayerIds) {
     if (id === ignorePlayerId) continue;
     const other = state.players[id];
     if (other.eliminated || other.deadFrames > 0 || other.inPlane || other.parachuting) continue;
@@ -288,7 +289,7 @@ function positionBlocked(state: FortmoddState, x: number, y: number, radius: num
   return false;
 }
 
-function findSpawn(state: FortmoddState, ctx: any, ignorePlayerId?: string): { x: number; y: number } {
+function findSpawn(state: FortmoddState, ctx: any, ignorePlayerId?: string, playerIds?: string[]): { x: number; y: number } {
   const centerX = WORLD_W / 2;
   const centerY = WORLD_H / 2;
   for (let attempt = 0; attempt < 70; attempt += 1) {
@@ -296,7 +297,7 @@ function findSpawn(state: FortmoddState, ctx: any, ignorePlayerId?: string): { x
     const radius = 100 + ctx.rng() * 430;
     const x = centerX + Math.cos(angle) * radius;
     const y = centerY + Math.sin(angle) * radius;
-    if (!positionBlocked(state, x, y, PLAYER_R, ignorePlayerId)) return { x, y };
+    if (!positionBlocked(state, x, y, PLAYER_R, ignorePlayerId, playerIds)) return { x, y };
   }
   // The middle of the map is deliberately left open as a safe fallback.
   return { x: centerX, y: centerY };
@@ -332,17 +333,17 @@ function beginParachuteDrop(state: FortmoddState, player: Player): void {
   player.reloadRequest = false;
 }
 
-function findLandingSpot(state: FortmoddState, ctx: any, x: number, y: number, ignorePlayerId: string): { x: number; y: number } {
+function findLandingSpot(state: FortmoddState, ctx: any, x: number, y: number, ignorePlayerId: string, playerIds?: string[]): { x: number; y: number } {
   for (let radius = 0; radius <= 220; radius += 22) {
     const steps = radius === 0 ? 1 : 16;
     for (let i = 0; i < steps; i += 1) {
       const angle = (i / steps) * TWO_PI;
       const candidateX = clamp(x + Math.cos(angle) * radius, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R);
       const candidateY = clamp(y + Math.sin(angle) * radius, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R);
-      if (!positionBlocked(state, candidateX, candidateY, PLAYER_R, ignorePlayerId)) return { x: candidateX, y: candidateY };
+      if (!positionBlocked(state, candidateX, candidateY, PLAYER_R, ignorePlayerId, playerIds)) return { x: candidateX, y: candidateY };
     }
   }
-  return findSpawn(state, ctx, ignorePlayerId);
+  return findSpawn(state, ctx, ignorePlayerId, playerIds);
 }
 
 function generateBiomes(ctx: any): BiomeRegion[] {
@@ -830,7 +831,7 @@ function startRound(state: FortmoddState, ctx: any): void {
   for (let index = 0; index < ids.length; index += 1) {
     const player = state.players[ids[index]];
     player.colorIndex = (index + (state.round - 1) * 11) % PLAYER_COLOR_COUNT;
-    const spawn = findSpawn(state, ctx, player.id);
+    const spawn = findSpawn(state, ctx, player.id, ids);
     player.x = spawn.x;
     player.y = spawn.y;
     player.aim = 0;
@@ -1420,10 +1421,12 @@ function updateDebris(state: FortmoddState): void {
   state.debris = state.debris.filter((piece) => piece.life > 0);
 }
 
-function explodeAt(state: FortmoddState, owner: string, x: number, y: number, radius: number, damage: number): void {
+function explodeAt(state: FortmoddState, owner: string, x: number, y: number, radius: number, damage: number, playerIds?: string[]): void {
   state.explosions.push({ id: makeId(state, 'explosion'), owner, x, y, radius, life: 10, maxLife: 10 });
-  for (const player of Object.values(state.players)) {
-    if (player.eliminated || player.deadFrames > 0 || player.health <= 0) continue;
+  const orderedPlayerIds = playerIds ?? Object.keys(state.players).sort();
+  for (const id of orderedPlayerIds) {
+    const player = state.players[id];
+    if (!player || player.eliminated || player.deadFrames > 0 || player.health <= 0) continue;
     const distance = Math.sqrt(distanceSquared(x, y, player.x, player.y));
     if (distance <= radius) damagePlayer(state, player, Math.max(8, Math.round(damage * (1 - distance / radius * 0.52))), owner);
   }
@@ -1445,12 +1448,12 @@ function explodeAt(state: FortmoddState, owner: string, x: number, y: number, ra
   }
 }
 
-function updateBullet(state: FortmoddState, bullet: Bullet): void {
+function updateBullet(state: FortmoddState, bullet: Bullet, playerIds?: string[]): void {
   bullet.x += bullet.vx;
   bullet.y += bullet.vy;
   bullet.life -= 1;
   if (bullet.life <= 0 || bullet.x < LAND_MARGIN || bullet.y < LAND_MARGIN || bullet.x > WORLD_W - LAND_MARGIN || bullet.y > WORLD_H - LAND_MARGIN) {
-    if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+    if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
     return;
   }
 
@@ -1458,16 +1461,16 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
     const wall = state.walls[i];
     if (bullet.x >= wall.x && bullet.x <= wall.x + wall.w && bullet.y >= wall.y && bullet.y <= wall.y + wall.h) {
       wall.hp -= bullet.damage;
-      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
       bullet.life = 0;
       if (wall.hp <= 0) state.walls.splice(i, 1);
       return;
     }
   }
-  for (const obstacle of [...state.obstacles]) {
+  for (const obstacle of state.obstacles) {
     if (bulletHitsObstacle(bullet, obstacle)) {
       if (bullet.explosionRadius) {
-        explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+        explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
       } else {
         applyObstacleDamage(state, obstacle, bullet.damage, bullet.x, bullet.y);
       }
@@ -1475,11 +1478,12 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
       return;
     }
   }
-  for (const id of Object.keys(state.players).sort()) {
+  const orderedPlayerIds = playerIds ?? Object.keys(state.players).sort();
+  for (const id of orderedPlayerIds) {
     const target = state.players[id];
     if (id === bullet.owner || target.eliminated || target.deadFrames > 0) continue;
     if (distanceSquared(bullet.x, bullet.y, target.x, target.y) <= (PLAYER_R + 3) * (PLAYER_R + 3)) {
-      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
       else damagePlayer(state, target, bullet.damage, bullet.owner);
       bullet.life = 0;
       return;
@@ -1514,7 +1518,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '22',
+  version: '24',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -1675,7 +1679,7 @@ export default defineSim({
       if (player.deadFrames > 0) {
         player.deadFrames -= 1;
         if (player.deadFrames === 0) {
-          const spawn = findSpawn(state, ctx, player.id);
+          const spawn = findSpawn(state, ctx, player.id, playerIds);
           player.x = spawn.x;
           player.y = spawn.y;
           player.health = 100;
@@ -1732,7 +1736,7 @@ export default defineSim({
         }
         player.parachuteFrames -= 1;
         if (player.parachuteFrames <= 0) {
-          const landing = findLandingSpot(state, ctx, player.x, player.y, player.id);
+          const landing = findLandingSpot(state, ctx, player.x, player.y, player.id, playerIds);
           player.x = landing.x; player.y = landing.y;
           player.parachuting = false;
         }
@@ -1761,9 +1765,9 @@ export default defineSim({
         const dx = (player.moveX / Math.max(1, moveLength)) * movementSpeed;
         const dy = (player.moveY / Math.max(1, moveLength)) * movementSpeed;
         const nextX = player.x + dx;
-        if (!positionBlocked(state, nextX, player.y, PLAYER_R, player.id)) player.x = nextX;
+        if (!positionBlocked(state, nextX, player.y, PLAYER_R, player.id, playerIds)) player.x = nextX;
         const nextY = player.y + dy;
-        if (!positionBlocked(state, player.x, nextY, PLAYER_R, player.id)) player.y = nextY;
+        if (!positionBlocked(state, player.x, nextY, PLAYER_R, player.id, playerIds)) player.y = nextY;
       }
 
       // Slot selection is level-triggered and idempotent: the client keeps taps latched
@@ -1798,7 +1802,7 @@ export default defineSim({
       player.prevJump = player.jump;
     }
 
-    for (const bullet of state.bullets) updateBullet(state, bullet);
+    for (const bullet of state.bullets) updateBullet(state, bullet, playerIds);
     state.bullets = state.bullets.filter((bullet) => bullet.life > 0);
     for (const explosion of state.explosions) explosion.life -= 1;
     state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
