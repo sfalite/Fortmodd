@@ -3,6 +3,10 @@ import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchR
 const WORLD_W = 6000;
 const WORLD_H = 4500;
 const LAND_MARGIN = 260;
+const BUILD_SIZE = 48;
+const WALL_WOOD_COST = 10;
+const WALL_MAX_HP = 150;
+const MAX_BUILD_DISTANCE = 420;
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const VICTORY_FRAMES = 200; // winner scoreboard remains for ten seconds
 const INTERMISSION_FRAMES = 200; // compatibility for rooms still reporting the older phase
@@ -44,7 +48,11 @@ let jumpHeld = false;
 let pendingSlotSelection = 0;
 let pendingSlotFrames = 0;
 let pendingJumpFrames = 0;
-let pendingBuildFrames = 0;
+let pendingBuildConfirmFrames = 0;
+let pendingBuildConfirmReleaseFrames = 0;
+let pendingBuildCursor: { x: number; y: number } | null = null;
+let buildModeActive = false;
+let latestGameState: GameState | null = null;
 let pendingReloadFrames = 0;
 let pendingDropFrames = 0;
 let pendingPickupFrames = 0;
@@ -65,7 +73,13 @@ window.addEventListener('keydown', (event: KeyboardEvent) => {
       pendingPickupFrames = INPUT_LATCH_FRAMES;
     }
   }
-  if (!event.repeat && event.key.toLowerCase() === 'q') pendingBuildFrames = INPUT_LATCH_FRAMES;
+  if (!event.repeat && event.key.toLowerCase() === 'q') {
+    buildModeActive = !buildModeActive;
+    pendingBuildConfirmFrames = 0;
+    pendingBuildConfirmReleaseFrames = 0;
+    pendingBuildCursor = null;
+    event.preventDefault();
+  }
   if (!event.repeat && event.key.toLowerCase() === 'r') pendingReloadFrames = INPUT_LATCH_FRAMES;
   if (!event.repeat && event.key.toLowerCase() === 'g') {
     if (pendingDropFrames > 0) pendingDropReleaseFrames = 1;
@@ -86,7 +100,7 @@ window.addEventListener('keyup', (event: KeyboardEvent) => {
   if (event.key.toLowerCase() === 'e') pickupKeyHeld = false;
   if (event.code === 'Space') jumpHeld = false;
 });
-window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; pendingSlotSelection = 0; pendingSlotFrames = 0; pendingJumpFrames = 0; pendingBuildFrames = 0; pendingReloadFrames = 0; pendingDropFrames = 0; pendingPickupFrames = 0; pendingDropReleaseFrames = 0; pendingPickupReleaseFrames = 0; });
+window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; buildModeActive = false; pendingSlotSelection = 0; pendingSlotFrames = 0; pendingJumpFrames = 0; pendingBuildConfirmFrames = 0; pendingBuildConfirmReleaseFrames = 0; pendingBuildCursor = null; pendingReloadFrames = 0; pendingDropFrames = 0; pendingPickupFrames = 0; pendingDropReleaseFrames = 0; pendingPickupReleaseFrames = 0; });
 
 // Inventory cards are clickable. Capture the pointer before the canvas aim/fire handler
 // so clicking a card cannot also fire or move the player.
@@ -102,14 +116,26 @@ window.addEventListener('pointerdown', (event: PointerEvent) => {
   const totalW = slotW * 3 + gap * 2;
   const startX = (width - totalW) / 2;
   const slotY = height - 82;
-  if (y < slotY || y > slotY + 54 || x < startX || x >= startX + totalW) return;
-  const offset = x - startX;
-  const index = Math.floor(offset / (slotW + gap));
-  const withinSlot = offset - index * (slotW + gap);
-  if (index < 0 || index > 2 || withinSlot > slotW) return;
-  queueSlotSelection(index + 1);
-  event.preventDefault();
-  event.stopImmediatePropagation();
+  if (y >= slotY && y <= slotY + 54 && x >= startX && x < startX + totalW) {
+    const offset = x - startX;
+    const index = Math.floor(offset / (slotW + gap));
+    const withinSlot = offset - index * (slotW + gap);
+    if (index >= 0 && index <= 2 && withinSlot <= slotW) {
+      queueSlotSelection(index + 1);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+  }
+  const localPlayer = latestGameState?.players?.[currentGame?.player ?? ''];
+  if (event.target === canvas && buildModeActive && serverMenu?.hidden && latestGameState?.phase === 'playing' && localPlayer && !localPlayer.eliminated && localPlayer.deadFrames === 0 && !localPlayer.inPlane && !localPlayer.parachuting) {
+    if (pendingBuildConfirmFrames > 0) pendingBuildConfirmReleaseFrames = 3;
+    pendingBuildConfirmFrames = INPUT_LATCH_FRAMES;
+    const zoom = width < 520 ? 0.85 : 1;
+    pendingBuildCursor = { x: localPlayer.x + (x - width / 2) / zoom, y: localPlayer.y + (y - height / 2) / zoom };
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
 }, true);
 
 function resizeCanvas(): void {
@@ -138,8 +164,10 @@ function getInput() {
   if (pendingSlotFrames === 0) pendingSlotSelection = 0;
   const jumpPulse = pendingJumpFrames > 0;
   if (pendingJumpFrames > 0) pendingJumpFrames -= 1;
-  const buildPulse = pendingBuildFrames > 0;
-  if (pendingBuildFrames > 0) pendingBuildFrames -= 1;
+  const forceBuildConfirmRelease = pendingBuildConfirmReleaseFrames > 0;
+  if (pendingBuildConfirmReleaseFrames > 0) pendingBuildConfirmReleaseFrames -= 1;
+  const buildConfirmPulse = pendingBuildConfirmFrames > 0 && !forceBuildConfirmRelease;
+  if (pendingBuildConfirmFrames > 0) pendingBuildConfirmFrames -= 1;
   const reloadPulse = pendingReloadFrames > 0;
   if (pendingReloadFrames > 0) pendingReloadFrames -= 1;
   const pickupPulse = pendingPickupFrames > 0;
@@ -150,12 +178,21 @@ function getInput() {
   if (pendingPickupReleaseFrames > 0) pendingPickupReleaseFrames -= 1;
   const forceDropRelease = pendingDropReleaseFrames > 0;
   if (pendingDropReleaseFrames > 0) pendingDropReleaseFrames -= 1;
+  const width = canvas!.clientWidth || window.innerWidth;
+  const height = canvas!.clientHeight || window.innerHeight;
+  const localPlayer = latestGameState?.players?.[currentGame?.player ?? ''];
+  const zoom = width < 520 ? 0.85 : 1;
+  const cursorWorldX = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.x : localPlayer ? localPlayer.x + (keys.mouse.x - width / 2) / zoom : WORLD_W / 2;
+  const cursorWorldY = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.y : localPlayer ? localPlayer.y + (keys.mouse.y - height / 2) / zoom : WORLD_H / 2;
+  if (pendingBuildConfirmFrames === 0) pendingBuildCursor = null;
   return {
     move: [Math.max(-127, Math.min(127, Math.round(movement[0] * 127))), Math.max(-127, Math.min(127, Math.round(movement[1] * 127)))] as [number, number],
     aim: aimToU16(),
+    cursor: [Math.max(0, Math.min(65535, Math.round(cursorWorldX / WORLD_W * 65535))), Math.max(0, Math.min(65535, Math.round(cursorWorldY / WORLD_H * 65535)))] as [number, number],
     buttons: {
-      fire: keys.mouse.down,
-      build: keys.pressed('q') || buildPulse,
+      fire: keys.mouse.down && !buildModeActive,
+      build: buildModeActive,
+      buildConfirm: buildConfirmPulse,
       pickup: !forcePickupRelease && (pickupKeyHeld || keys.pressed('e') || pickupPulse),
       reload: keys.pressed('r') || reloadPulse,
       drop: !forceDropRelease && (keys.pressed('g') || dropPulse),
@@ -203,7 +240,7 @@ const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault 
 const lootColors: Record<string, string> = { pistol: '#f3c969', rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', carbine: '#d8c85b', dmr: '#b89cf6', minigun: '#f78b67', launcher: '#ed765a', grenade: '#88dd84', energy_blaster: '#5ce7e7', shield: '#4cc6ff', big_shield: '#4c8eff', medkit: '#ff6868', health_pack: '#f68d9d', wood: '#b9844e', ammo: '#e9df9a', ammo_box: '#fff0a0', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
 const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', carbine: 'CARBINE', dmr: 'MARKSMAN RIFLE', minigun: 'MINIGUN', launcher: 'GRENADE LAUNCHER', grenade: 'GRENADE', energy_blaster: 'ENERGY BLASTER', shield: 'SHIELD', big_shield: 'BIG SHIELD', medkit: 'MEDKIT', health_pack: 'HEALTH PACK', wood: 'WOOD', ammo: 'AMMO', ammo_box: 'AMMO BOX', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
 
-type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun';
+type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun' | 'minigun';
 type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number; baseVolume: number; url: string };
 const weaponSoundFamily: Record<string, ShotSoundFamily> = {
   pistol: 'pistol',
@@ -214,7 +251,7 @@ const weaponSoundFamily: Record<string, ShotSoundFamily> = {
   burst: 'rifle',
   carbine: 'rifle',
   dmr: 'rifle',
-  minigun: 'rifle',
+  minigun: 'minigun',
   launcher: 'shotgun',
   grenade: 'shotgun',
   energy_blaster: 'rifle',
@@ -228,6 +265,7 @@ const weaponAudioUrls: Record<ShotSoundFamily, string> = {
   pistol: new URL('../assets/fire_pistol.mp3', import.meta.url).href,
   rifle: new URL('../assets/fire_rifle.mp3', import.meta.url).href,
   shotgun: new URL('../assets/fire_shotgun.mp3', import.meta.url).href,
+  minigun: new URL('../assets/fire_minigun.mp3', import.meta.url).href,
 };
 const reloadAudioUrl = new URL('../assets/reload.mp3', import.meta.url).href;
 const deathAudioUrl = new URL('../assets/man_scream1.mp3', import.meta.url).href;
@@ -250,7 +288,9 @@ const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
   pistol: makeAudioPool(weaponAudioUrls.pistol, 3, 0.42),
   rifle: makeAudioPool(weaponAudioUrls.rifle, 5, 0.3),
   shotgun: makeAudioPool(weaponAudioUrls.shotgun, 2, 0.42),
+  minigun: makeAudioPool(weaponAudioUrls.minigun, 4, 0.32),
 };
+const lastMinigunSoundAt = new Map<string, number>();
 const reloadSoundPool = makeAudioPool(reloadAudioUrl, 3, 0.5);
 const deathSoundPool = makeAudioPool(deathAudioUrl, 4, 0.58);
 const itemPickupPool = makeAudioPool(new URL('../assets/item_pickup.wav', import.meta.url).href, 4, 0.45);
@@ -279,6 +319,18 @@ function playSpatialSound(pool: AudioVoicePool, sourceX: number, sourceY: number
   } catch (error) {
     console.error(`[Fortmodd audio] Could not play ${pool.url}.`, error);
   }
+}
+
+
+function playWeaponShotSound(family: ShotSoundFamily, ownerId: string, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
+  if (family === 'minigun') {
+    const now = performance.now();
+    const previous = lastMinigunSoundAt.get(ownerId) ?? -Infinity;
+    // The supplied minigun sample is a 1.2-second firing loop; throttle repeated bullet ticks.
+    if (now - previous < 850) return;
+    lastMinigunSoundAt.set(ownerId, now);
+  }
+  playSpatialSound(weaponSoundPools[family], sourceX, sourceY, listenerX, listenerY, isLocalSource);
 }
 
 type PlayerAudioObservation = {
@@ -383,7 +435,7 @@ function updateGameAudio(state: GameState, localId: string): void {
     const active = shooter.weapons?.[Math.max(0, Math.min(2, shooter.activeSlot ?? 0))] ?? null;
     const family = active ? weaponSoundFamily[active.type] : undefined;
     if (!family) continue;
-    playSpatialSound(weaponSoundPools[family], shooter.x, shooter.y, listenerX, listenerY, bullet.owner === localId);
+    playWeaponShotSound(family, bullet.owner, shooter.x, shooter.y, listenerX, listenerY, bullet.owner === localId);
     ownersPlayedThisFrame.add(bullet.owner);
   }
 
@@ -393,7 +445,7 @@ function updateGameAudio(state: GameState, localId: string): void {
     const active = shooter?.weapons?.[Math.max(0, Math.min(2, shooter.activeSlot ?? 0))] ?? null;
     const family = active ? weaponSoundFamily[active.type] : undefined;
     if (!shooter || !family) continue;
-    playSpatialSound(weaponSoundPools[family], shooter.x, shooter.y, listenerX, listenerY, id === localId);
+    playWeaponShotSound(family, id, shooter.x, shooter.y, listenerX, listenerY, id === localId);
     ownersPlayedThisFrame.add(id);
   }
 
@@ -537,6 +589,9 @@ function updateMuzzleFlashes(state: GameState): void {
   }
   for (const id of Array.from(lastMuzzleFlashAt.keys())) {
     if (!currentPlayerIds.has(id)) lastMuzzleFlashAt.delete(id);
+  }
+  for (const id of Array.from(lastMinigunSoundAt.keys())) {
+    if (!currentPlayerIds.has(id)) lastMinigunSoundAt.delete(id);
   }
   lastSparkBulletIds.clear();
   for (const id of currentBulletIds) lastSparkBulletIds.add(id);
@@ -874,6 +929,65 @@ function drawLoot(c: CanvasRenderingContext2D, item: Loot, frame: number): void 
   c.fillText(glyph, item.x, item.y + pulse + .5);
 }
 
+function buildTileAtCursor(worldX: number, worldY: number): Rect {
+  return { x: Math.floor(worldX / BUILD_SIZE) * BUILD_SIZE, y: Math.floor(worldY / BUILD_SIZE) * BUILD_SIZE, w: BUILD_SIZE, h: BUILD_SIZE };
+}
+
+function clientBuildPreviewStatus(state: GameState, player: Player, tile: Rect): 'place' | 'recover' | 'invalid' {
+  const existing = (state.walls ?? []).some((wall) => wall.x === tile.x && wall.y === tile.y && wall.w === tile.w && wall.h === tile.h);
+  if (existing) return 'recover';
+  if ((player.wood ?? 0) < WALL_WOOD_COST || (state.walls ?? []).length >= 220) return 'invalid';
+  if (tile.x < LAND_MARGIN + 8 || tile.y < LAND_MARGIN + 8 || tile.x + tile.w > WORLD_W - LAND_MARGIN - 8 || tile.y + tile.h > WORLD_H - LAND_MARGIN - 8) return 'invalid';
+  if (Math.hypot(player.x - (tile.x + tile.w / 2), player.y - (tile.y + tile.h / 2)) > MAX_BUILD_DISTANCE) return 'invalid';
+  if (clientCircleTouchesRect(player.x, player.y, 16, tile)) return 'invalid';
+  for (const obstacle of state.obstacles ?? []) {
+    if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
+      const radius = obstacle.r ?? 12;
+      if (clientCircleTouchesRect(obstacle.x, obstacle.y, radius, tile)) return 'invalid';
+    } else {
+      const rect = { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 };
+      if (clientRectsOverlap(tile, rect)) return 'invalid';
+    }
+  }
+  if ((state.walls ?? []).some((wall) => clientRectsOverlap(tile, wall))) return 'invalid';
+  for (const other of Object.values(state.players ?? {})) {
+    if (other.eliminated || other.deadFrames > 0 || other.health <= 0) continue;
+    if (clientCircleTouchesRect(other.x, other.y, 15, tile)) return 'invalid';
+  }
+  return 'place';
+}
+
+function clientCircleTouchesRect(x: number, y: number, radius: number, rect: Rect): boolean {
+  const nearestX = Math.max(rect.x, Math.min(x, rect.x + rect.w));
+  const nearestY = Math.max(rect.y, Math.min(y, rect.y + rect.h));
+  return (x - nearestX) ** 2 + (y - nearestY) ** 2 < radius * radius;
+}
+
+function clientRectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function drawBuildPreview(c: CanvasRenderingContext2D, state: GameState, player: Player, width: number, height: number, camX: number, camY: number, zoom: number): void {
+  const mouseWorldX = camX + (keys.mouse.x - width / 2) / zoom;
+  const mouseWorldY = camY + (keys.mouse.y - height / 2) / zoom;
+  const tile = buildTileAtCursor(mouseWorldX, mouseWorldY);
+  const status = clientBuildPreviewStatus(state, player, tile);
+  const color = status === 'invalid' ? '#ff4d4d' : '#48aaff';
+  c.save();
+  c.fillStyle = status === 'invalid' ? 'rgba(255,55,55,.32)' : 'rgba(44,149,255,.30)';
+  c.fillRect(tile.x, tile.y, tile.w, tile.h);
+  c.strokeStyle = color; c.lineWidth = 2.8; c.strokeRect(tile.x + 1, tile.y + 1, tile.w - 2, tile.h - 2);
+  c.strokeStyle = status === 'invalid' ? 'rgba(255,95,95,.85)' : 'rgba(160,220,255,.9)'; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(tile.x + tile.w / 2, tile.y + 4); c.lineTo(tile.x + tile.w / 2, tile.y + tile.h - 4); c.moveTo(tile.x + 4, tile.y + tile.h / 2); c.lineTo(tile.x + tile.w - 4, tile.y + tile.h / 2); c.stroke();
+  const label = status === 'recover' ? 'CLICK TO REMOVE  •  +10 WOOD' : status === 'place' ? 'CLICK TO BUILD  •  10 WOOD' : 'CANNOT BUILD HERE';
+  c.font = 'bold 9px system-ui'; c.textAlign = 'center'; c.textBaseline = 'bottom';
+  const labelY = tile.y - 4;
+  const labelW = Math.max(112, c.measureText(label).width + 14);
+  c.fillStyle = 'rgba(9,20,13,.86)'; roundRect(c, tile.x + tile.w / 2 - labelW / 2, labelY - 18, labelW, 16, 4); c.fill();
+  c.fillStyle = color; c.fillText(label, tile.x + tile.w / 2, labelY - 5);
+  c.restore();
+}
+
 function drawWall(c: CanvasRenderingContext2D, wall: Wall): void {
   c.fillStyle = 'rgba(22,45,25,.24)'; c.fillRect(wall.x + 4, wall.y + 5, wall.w, wall.h);
   c.fillStyle = '#98623a'; c.fillRect(wall.x, wall.y, wall.w, wall.h);
@@ -883,6 +997,12 @@ function drawWall(c: CanvasRenderingContext2D, wall: Wall): void {
   c.fillRect(wall.x + 3, wall.y + 35, wall.w - 6, 7);
   c.strokeStyle = '#704b2e'; c.lineWidth = 2; c.strokeRect(wall.x, wall.y, wall.w, wall.h);
   c.strokeStyle = 'rgba(245,204,136,.55)'; c.lineWidth = 1; c.beginPath(); c.moveTo(wall.x + 13, wall.y); c.lineTo(wall.x + 13, wall.y + wall.h); c.moveTo(wall.x + 34, wall.y); c.lineTo(wall.x + 34, wall.y + wall.h); c.stroke();
+  const hpRatio = Math.max(0, Math.min(1, (wall.hp ?? WALL_MAX_HP) / WALL_MAX_HP));
+  c.fillStyle = 'rgba(9,20,13,.88)'; c.fillRect(wall.x + 1, wall.y + wall.h + 2, wall.w - 2, 6);
+  c.fillStyle = hpRatio > 0.55 ? '#65d66d' : hpRatio > 0.25 ? '#f0c34d' : '#ed645a';
+  c.fillRect(wall.x + 2, wall.y + wall.h + 3, (wall.w - 4) * hpRatio, 4);
+  c.strokeStyle = 'rgba(255,255,255,.72)'; c.lineWidth = 0.75; c.strokeRect(wall.x + 1, wall.y + wall.h + 2, wall.w - 2, 6);
+  c.fillStyle = '#f5f3dc'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'top'; c.fillText(`${Math.max(0, Math.ceil(wall.hp))} HP`, wall.x + wall.w / 2, wall.y + wall.h + 9);
 }
 
 function drawBullet(c: CanvasRenderingContext2D, bullet: Bullet): void {
@@ -1219,6 +1339,12 @@ function draw(state: GameState, playerId: string): void {
   const width = canvas!.clientWidth || window.innerWidth;
   const height = canvas!.clientHeight || window.innerHeight;
   const player = state.players?.[playerId];
+  if (state.phase !== 'playing' || !player || player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting) {
+    buildModeActive = false;
+    pendingBuildConfirmFrames = 0;
+    pendingBuildConfirmReleaseFrames = 0;
+    pendingBuildCursor = null;
+  }
   const canUseCrosshair = state.phase === 'playing' && !!player && !player.eliminated && player.deadFrames === 0 && !!serverMenu?.hidden;
   canvas!.style.cursor = canUseCrosshair ? 'none' : 'default';
   const livePlayers = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0);
@@ -1246,6 +1372,7 @@ function draw(state: GameState, playerId: string): void {
   if (state.plane?.active) drawPlane(ctx!, state.plane);
   const sortedPlayers = Object.values(state.players ?? {}).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   for (const other of sortedPlayers) drawPlayer(ctx!, other, playerId);
+  if (buildModeActive && state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0 && !player.inPlane && !player.parachuting) drawBuildPreview(ctx!, state, player, width, height, camX, camY, zoom);
   for (const flash of muzzleFlashes) drawMuzzleFlash(ctx!, flash);
   ctx!.restore();
 
@@ -1285,7 +1412,7 @@ function draw(state: GameState, playerId: string): void {
     if (player && !player.eliminated) {
       ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 230, height - 22, 460, 16, 5); ctx!.fill();
       ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
-      ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E INTERACT  •  G DROP WEAPON  •  Q BUILD  •  R RELOAD  •  1–3 SLOTS  •  SPACE JUMP', width / 2, height - 14);
+      ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E INTERACT  •  G DROP  •  Q BUILD MODE / CLICK PLACE OR RECOVER  •  R RELOAD  •  1–3 SLOTS  •  SPACE JUMP', width / 2, height - 14);
     }
     if (player?.eliminated) {
       const targetName = spectateTarget?.name || 'the arena';
@@ -1327,6 +1454,7 @@ let currentGame: Awaited<ReturnType<typeof playInWorker>> | null = null;
 let initialMenu = false;
 
 function setMenuVisibility(open: boolean): void {
+  if (open) { buildModeActive = false; pendingBuildConfirmFrames = 0; pendingBuildConfirmReleaseFrames = 0; pendingBuildCursor = null; }
   if (serverMenu) serverMenu.hidden = !open;
 }
 
@@ -1449,6 +1577,7 @@ async function startGame(): Promise<void> {
   setMenuVisibility(false);
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
+    latestGameState = merged;
     sampleRuntimeTelemetry(currentGame!);
     updateGameAudio(merged, currentGame!.player);
     updateMuzzleFlashes(merged);
@@ -1462,6 +1591,7 @@ if (refreshServersButton) refreshServersButton.addEventListener('click', () => {
 if (menuToggleButton) menuToggleButton.addEventListener('click', () => { void showServerMenu(false); });
 window.addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key !== 'Escape') return;
+  if (buildModeActive) { buildModeActive = false; pendingBuildConfirmFrames = 0; event.preventDefault(); return; }
   if (!serverMenu?.hidden) {
     if (currentGame) setMenuVisibility(false);
     return;
