@@ -159,6 +159,78 @@ const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault 
 const lootColors: Record<string, string> = { rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', shield: '#4cc6ff', medkit: '#ff6868', wood: '#b9844e', ammo: '#e9df9a', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
 const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', shield: 'SHIELD', medkit: 'MEDKIT', wood: 'WOOD', ammo: 'AMMO', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
 
+type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun';
+type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number };
+const weaponSoundFamily: Record<string, ShotSoundFamily> = {
+  pistol: 'pistol',
+  heavy_pistol: 'pistol',
+  rifle: 'rifle',
+  smg: 'rifle',
+  sniper: 'rifle',
+  burst: 'rifle',
+  shotgun: 'shotgun',
+};
+
+function makeAudioPool(src: string, voiceCount: number, volume: number): AudioVoicePool {
+  const voices = Array.from({ length: voiceCount }, () => {
+    const audio = new Audio(src);
+    audio.preload = 'auto';
+    audio.volume = volume;
+    return audio;
+  });
+  return { voices, cursor: 0 };
+}
+
+// Keep each asset URL static so the browser build can package the supplied files correctly.
+const weaponAudioUrls: Record<ShotSoundFamily, string> = {
+  pistol: new URL('../assets/fire_pistol.mp3', import.meta.url).href,
+  rifle: new URL('../assets/fire_rifle.mp3', import.meta.url).href,
+  shotgun: new URL('../assets/fire_shotgun.mp3', import.meta.url).href,
+};
+
+// A small voice pool lets fast automatic fire retrigger without restarting every other shot.
+const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
+  pistol: makeAudioPool(weaponAudioUrls.pistol, 3, 0.32),
+  rifle: makeAudioPool(weaponAudioUrls.rifle, 5, 0.15),
+  shotgun: makeAudioPool(weaponAudioUrls.shotgun, 2, 0.3),
+};
+
+type LocalWeaponObservation = { slot: number; type: string; ammo: number };
+let lastLocalWeaponObservation: LocalWeaponObservation | null = null;
+
+function playWeaponShotSound(type: string): void {
+  const family = weaponSoundFamily[type];
+  if (!family) return;
+  const pool = weaponSoundPools[family];
+  const voice = pool.voices[pool.cursor];
+  pool.cursor = (pool.cursor + 1) % pool.voices.length;
+  try {
+    voice.currentTime = 0;
+    void voice.play().catch(() => undefined);
+  } catch {
+    // Audio should never interrupt gameplay if a browser blocks playback.
+  }
+}
+
+function updateLocalWeaponAudio(state: GameState, localId: string): void {
+  const player = state.players?.[localId];
+  if (!player || state.phase !== 'playing' || player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting) {
+    lastLocalWeaponObservation = null;
+    return;
+  }
+  const slot = Math.max(0, Math.min(2, player.activeSlot ?? 0));
+  const weapon = player.weapons?.[slot];
+  if (!weapon) {
+    lastLocalWeaponObservation = null;
+    return;
+  }
+  const previous = lastLocalWeaponObservation;
+  if (previous && previous.slot === slot && previous.type === weapon.type && weapon.ammo < previous.ammo) {
+    playWeaponShotSound(weapon.type);
+  }
+  lastLocalWeaponObservation = { slot, type: weapon.type, ammo: weapon.ammo };
+}
+
 function colorForPlayer(player: Player): string {
   // colorIndex is assigned by the authoritative simulation once per round and survives respawns.
   const hue = ((Math.max(0, player.colorIndex || 0) * 137.508) % 360).toFixed(1);
@@ -429,28 +501,105 @@ function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void
   c.beginPath(); c.arc(storm.x, storm.y, storm.radius - 5, 0, Math.PI * 2); c.stroke();
 }
 
+const minimapLegend = [
+  { kind: 'chest', label: 'Chest', color: '#ffe16b' },
+  { kind: 'house', label: 'House', color: '#d68d55' },
+  { kind: 'warehouse', label: 'Warehouse', color: '#a9b6bd' },
+  { kind: 'tree', label: 'Tree', color: '#214b2d' },
+  { kind: 'rock', label: 'Rock', color: '#e1e6df' },
+  { kind: 'bush', label: 'Bush', color: '#43a857' },
+  { kind: 'lake', label: 'Lake', color: '#4da9c5' },
+  { kind: 'tower', label: 'Tower', color: '#e5dcff' },
+  { kind: 'ruins', label: 'Ruins', color: '#b6a48b' },
+  { kind: 'farm', label: 'Farm', color: '#c9d77a' },
+  { kind: 'crate', label: 'Crate', color: '#aa723c' },
+] as const;
+
 function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: string, width: number): void {
-  const mw = width < 520 ? 112 : 150;
+  const mw = width < 520 ? 128 : 174;
   const mh = mw * WORLD_H / WORLD_W;
   const x = width - mw - 18;
   const y = 18;
+  const mapBottom = y + mh;
   c.save();
-  c.fillStyle = 'rgba(15,31,22,.78)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 28, 9); c.fill();
+  c.fillStyle = 'rgba(15,31,22,.9)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 86, 9); c.fill();
   c.fillStyle = '#7bb968'; c.fillRect(x, y, mw, mh);
-  c.strokeStyle = 'rgba(245,247,225,.6)'; c.lineWidth = 2; c.strokeRect(x, y, mw, mh);
-  c.strokeStyle = 'rgba(112,190,255,.95)'; c.lineWidth = 1.5;
+
+  // The minimap mirrors every static map feature with a color that matches the legend.
+  // Rectangular structures store their top-left coordinates; nature props store their centers.
+  for (const obstacle of state.obstacles ?? []) {
+    const rectLike = !['tree', 'rock', 'bush'].includes(obstacle.kind);
+    const w = obstacle.w ?? 60;
+    const h = obstacle.h ?? 60;
+    const cx = obstacle.x + (rectLike ? w / 2 : 0);
+    const cy = obstacle.y + (rectLike ? h / 2 : 0);
+    const mx = x + (cx / WORLD_W) * mw;
+    const my = y + (cy / WORLD_H) * mh;
+    if (obstacle.kind === 'lake' || obstacle.kind === 'farm') {
+      const sw = Math.max(2, (w / WORLD_W) * mw);
+      const sh = Math.max(2, (h / WORLD_H) * mh);
+      c.fillStyle = obstacle.kind === 'lake' ? 'rgba(77,169,197,.95)' : 'rgba(201,215,122,.9)';
+      c.fillRect(mx - sw / 2, my - sh / 2, sw, sh);
+      continue;
+    }
+    const color = obstacle.kind === 'house' ? '#d68d55'
+      : obstacle.kind === 'warehouse' ? '#a9b6bd'
+      : obstacle.kind === 'tower' ? '#e5dcff'
+      : obstacle.kind === 'ruins' ? '#b6a48b'
+      : obstacle.kind === 'crate' ? '#aa723c'
+      : obstacle.kind === 'tree' ? '#214b2d'
+      : obstacle.kind === 'rock' ? '#e1e6df'
+      : '#43a857';
+    c.fillStyle = color;
+    if (rectLike) {
+      const size = obstacle.kind === 'warehouse' ? 3.1 : obstacle.kind === 'tower' ? 2.7 : 2.3;
+      c.fillRect(mx - size / 2, my - size / 2, size, size);
+    } else {
+      c.beginPath(); c.arc(mx, my, obstacle.kind === 'tree' ? 1.35 : 1.05, 0, Math.PI * 2); c.fill();
+    }
+  }
+
+  for (const chest of state.chests ?? []) {
+    const mx = x + (chest.x / WORLD_W) * mw;
+    const my = y + (chest.y / WORLD_H) * mh;
+    c.fillStyle = '#ffe16b'; c.fillRect(mx - 1.55, my - 1.55, 3.1, 3.1);
+    c.strokeStyle = 'rgba(63,45,14,.9)'; c.lineWidth = .45; c.strokeRect(mx - 1.55, my - 1.55, 3.1, 3.1);
+  }
+
+  for (const item of state.loot ?? []) {
+    const mx = x + (item.x / WORLD_W) * mw;
+    const my = y + (item.y / WORLD_H) * mh;
+    c.fillStyle = lootColors[item.type] ?? '#fff0a3';
+    c.beginPath(); c.arc(mx, my, 1.35, 0, Math.PI * 2); c.fill();
+  }
+
+  c.strokeStyle = 'rgba(245,247,225,.72)'; c.lineWidth = 1.5; c.strokeRect(x, y, mw, mh);
+  c.strokeStyle = 'rgba(112,190,255,.95)'; c.lineWidth = 1.4;
   c.beginPath(); c.ellipse(x + state.storm.x / WORLD_W * mw, y + state.storm.y / WORLD_H * mh, state.storm.radius / WORLD_W * mw, state.storm.radius / WORLD_H * mh, 0, 0, Math.PI * 2); c.stroke();
   if (state.plane?.active) {
     const px = x + state.plane.x / WORLD_W * mw;
     const py = y + state.plane.y / WORLD_H * mh;
     c.fillStyle = '#ffda5c'; c.beginPath(); c.moveTo(px + 5, py); c.lineTo(px - 3, py - 3); c.lineTo(px - 3, py + 3); c.closePath(); c.fill();
   }
-  for (const player of Object.values(state.players)) {
+  for (const player of Object.values(state.players ?? {})) {
     if (player.eliminated || player.deadFrames > 0) continue;
     c.fillStyle = colorForPlayer(player);
     c.beginPath(); c.arc(x + player.x / WORLD_W * mw, y + player.y / WORLD_H * mh, player.id === localId ? 3.5 : 2.4, 0, Math.PI * 2); c.fill();
   }
-  c.fillStyle = '#edf5e6'; c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP', x + 2, y + mh + 5);
+
+  c.fillStyle = '#edf5e6'; c.font = 'bold 8px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP  •  LEGEND', x + 2, mapBottom + 5);
+  const cols = 2;
+  const colWidth = (mw - 12) / cols;
+  const rowHeight = 10;
+  minimapLegend.forEach((entry, index) => {
+    const col = index % cols;
+    const row = Math.floor(index / cols);
+    const itemX = x + 4 + col * colWidth;
+    const itemY = mapBottom + 17 + row * rowHeight;
+    c.fillStyle = entry.color; c.fillRect(itemX, itemY + 2, 4, 4);
+    c.fillStyle = '#e7f0e2'; c.font = '7px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top';
+    c.fillText(entry.label, itemX + 7, itemY);
+  });
   c.restore();
 }
 
@@ -745,6 +894,7 @@ async function startGame(): Promise<void> {
   setMenuVisibility(false);
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
+    updateLocalWeaponAudio(merged, currentGame!.player);
     draw(merged, currentGame!.player);
   });
 }
