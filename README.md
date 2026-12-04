@@ -133,3 +133,12 @@ This release keeps the existing weapon roster and focuses new gameplay on the ex
 - Reload audio triggers when the reload state begins. The death sound detects the transition into a dead/respawning/eliminated state, instead of waiting for the final eliminated flag.
 - Audio assets are preloaded after a real user gesture; playback errors and missing-file errors are logged to the browser console for easier diagnosis.
 - This update remains Rapier-free. Local type checking uses temporary declarations for the SDK modules because the SDK packages are not bundled into this ZIP; a complete modd.io runtime test is still required.
+
+
+## Update v0.14 — telemetry, custom reticle, and muzzle sparks
+
+- Added an FPS and MS (ping) card immediately below the top-right minimap and its legend. FPS is averaged from client render callbacks; ping is read from the modd.io SDK's `inspect().report.pingMs` value and displays `--` until the SDK reports a value.
+- Replaced the browser cursor over the game canvas with a custom high-contrast crosshair drawn at the pointer position; it subtly changes when the mouse button is held.
+- Added short, stylized muzzle-spark effects at the firing player's or bot's held item. Effects are detected from new projectile snapshots with an ammo-change fallback; multiple shotgun pellets in the same firing event do not create a burst of duplicate flashes.
+- Kept all five local audio files and the existing relative asset URLs unchanged. The project remains free of Rapier 2D.
+- Local static TypeScript checking passed with temporary SDK declarations. The actual network ping value and in-game visuals still need verification in a live modd.io match.
