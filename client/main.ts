@@ -1,4 +1,5 @@
 import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchRoom } from '@moddio/client/browser';
+import { PixiCanvasContext } from './pixi-renderer';
 
 const WORLD_W = 6000;
 const WORLD_H = 4500;
@@ -20,8 +21,10 @@ const returnMatchButton = document.querySelector<HTMLButtonElement>('#return-mat
 const refreshServersButton = document.querySelector<HTMLButtonElement>('#refresh-servers');
 const menuToggleButton = document.querySelector<HTMLButtonElement>('#open-menu');
 if (!canvas) throw new Error('Fortmodd could not find its canvas.');
-const ctx = canvas.getContext('2d');
-if (!ctx) throw new Error('Fortmodd could not create a 2D canvas context.');
+// PixiJS now renders every world and HUD drawing command to the actual game canvas.
+// The compatibility context translates the existing Canvas-style drawing routines into Pixi display objects.
+const pixiRenderer = new PixiCanvasContext(canvas);
+const ctx = pixiRenderer as unknown as CanvasRenderingContext2D;
 
 // Client-side performance telemetry. Ping is read from the modd.io connection's own report.
 let displayedFps = 0;
@@ -148,12 +151,13 @@ window.addEventListener('pointerdown', (event: PointerEvent) => {
 }, true);
 
 function resizeCanvas(): void {
-  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // PixiJS owns the backing-buffer resolution and device-pixel-ratio scaling.
+  // Game coordinates remain in CSS pixels so the existing input/camera math stays consistent.
+  dpr = 1;
   const width = Math.max(320, canvas!.clientWidth || window.innerWidth);
   const height = Math.max(240, canvas!.clientHeight || window.innerHeight);
-  canvas!.width = Math.round(width * dpr);
-  canvas!.height = Math.round(height * dpr);
-  ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+  pixiRenderer.resize(width, height);
+  ctx!.setTransform(1, 0, 0, 1, 0, 0);
 }
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();
@@ -2527,6 +2531,8 @@ function draw(state: GameState, playerId: string): void {
   if (canUseCrosshair) {
     drawCrosshair(ctx!, keys.mouse.x, keys.mouse.y, keys.mouse.down);
   }
+  // Submit the complete scene (map, obstacles, props, characters, vehicles, effects, minimap and HUD) to PixiJS.
+  pixiRenderer.render();
 }
 
 type RegionInfo = { id: string; name: string };
@@ -2703,6 +2709,8 @@ window.addEventListener('keydown', (event: KeyboardEvent) => {
 });
 
 async function boot(): Promise<void> {
+  await pixiRenderer.ready;
+  resizeCanvas();
   initialMenu = await atMenu();
   if (initialMenu) {
     await showServerMenu(true);
@@ -2713,6 +2721,8 @@ async function boot(): Promise<void> {
 
 void boot().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : String(error);
+  // Keep a readable DOM error path even if the graphics renderer itself fails to initialize.
+  if (serverMenu) serverMenu.hidden = false;
   setMenuMessage(`Unable to start Fortmodd: ${message}`);
   ctx!.save();
   ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2720,4 +2730,5 @@ void boot().catch((error: unknown) => {
   ctx!.fillStyle = '#fff'; ctx!.font = 'bold 22px system-ui'; ctx!.textAlign = 'center'; ctx!.fillText('FORTMODD COULD NOT START', canvas!.clientWidth / 2, canvas!.clientHeight / 2 - 18);
   ctx!.font = '13px system-ui'; ctx!.fillStyle = '#d1e1c6'; ctx!.fillText(message.slice(0, 100), canvas!.clientWidth / 2, canvas!.clientHeight / 2 + 12);
   ctx!.restore();
+  pixiRenderer.render();
 });
