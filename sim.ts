@@ -3,6 +3,7 @@ import { defineSim } from '@moddio/sim';
 const WORLD_W = 6000;
 const WORLD_H = 4500;
 const PLAYER_R = 13;
+const LAND_MARGIN = 260; // the outer coastline is ocean; players stay safely on land.
 const BUILD_SIZE = 48;
 const TWO_PI = Math.PI * 2;
 const VICTORY_FRAMES = 120; // 6 seconds to show the winner before intermission
@@ -17,24 +18,36 @@ const BOT_DEFINITIONS = [
 ] as const;
 
 const WEAPONS = {
-  // Cooldowns are ticks at 20 Hz. The weapon is created and simulated in the deterministic world.
-  pistol:      { label: 'Pistol',       magazine: 12, damage: 18, cooldown: 5,  speed: 24, pellets: 1, spread: 0.035, reload: 28 },
-  rifle:       { label: 'Assault Rifle',magazine: 30, damage: 12, cooldown: 2,  speed: 27, pellets: 1, spread: 0.045, reload: 38 },
-  shotgun:     { label: 'Shotgun',      magazine: 5,  damage: 9,  cooldown: 12, speed: 20, pellets: 6, spread: 0.25,  reload: 42 },
-  smg:         { label: 'SMG',          magazine: 32, damage: 8,  cooldown: 1,  speed: 25, pellets: 1, spread: 0.105, reload: 34 },
-  sniper:      { label: 'Sniper Rifle', magazine: 5,  damage: 70, cooldown: 16, speed: 39, pellets: 1, spread: 0.006, reload: 50 },
-  burst:       { label: 'Burst Rifle',  magazine: 24, damage: 10, cooldown: 4,  speed: 29, pellets: 3, spread: 0.09,  reload: 36 },
-  heavy_pistol:{ label: 'Heavy Pistol', magazine: 8,  damage: 32, cooldown: 8,  speed: 32, pellets: 1, spread: 0.018, reload: 34 },
+  pistol:          { label: 'Pistol',          magazine: 12, damage: 18, cooldown: 5,  speed: 24, pellets: 1, spread: 0.035, reload: 28 },
+  heavy_pistol:    { label: 'Heavy Pistol',    magazine: 8,  damage: 32, cooldown: 8,  speed: 32, pellets: 1, spread: 0.018, reload: 34 },
+  rifle:           { label: 'Assault Rifle',   magazine: 30, damage: 12, cooldown: 2,  speed: 27, pellets: 1, spread: 0.045, reload: 38 },
+  carbine:         { label: 'Carbine',         magazine: 24, damage: 15, cooldown: 3,  speed: 29, pellets: 1, spread: 0.032, reload: 34 },
+  smg:             { label: 'SMG',             magazine: 32, damage: 8,  cooldown: 1,  speed: 25, pellets: 1, spread: 0.105, reload: 34 },
+  burst:           { label: 'Burst Rifle',     magazine: 24, damage: 10, cooldown: 4,  speed: 29, pellets: 3, spread: 0.09,  reload: 36 },
+  dmr:             { label: 'Marksman Rifle',  magazine: 10, damage: 28, cooldown: 8,  speed: 36, pellets: 1, spread: 0.012, reload: 42 },
+  sniper:          { label: 'Sniper Rifle',    magazine: 5,  damage: 70, cooldown: 16, speed: 39, pellets: 1, spread: 0.006, reload: 50 },
+  shotgun:         { label: 'Shotgun',         magazine: 5,  damage: 9,  cooldown: 12, speed: 20, pellets: 6, spread: 0.25,  reload: 42 },
+  minigun:         { label: 'Minigun',         magazine: 60, damage: 6,  cooldown: 1,  speed: 25, pellets: 1, spread: 0.12,  reload: 64 },
+  launcher:        { label: 'Grenade Launcher',magazine: 4,  damage: 45, cooldown: 18, speed: 17, pellets: 1, spread: 0.025, reload: 58 },
+  grenade:         { label: 'Grenade',         magazine: 3,  damage: 52, cooldown: 18, speed: 13, pellets: 1, spread: 0.02,  reload: 52 },
+  energy_blaster:  { label: 'Energy Blaster',  magazine: 24, damage: 11, cooldown: 3,  speed: 30, pellets: 1, spread: 0.04,  reload: 36 },
 } as const;
 
 type WeaponType = keyof typeof WEAPONS;
 const WEAPON_TYPES = Object.keys(WEAPONS) as WeaponType[];
 type WeaponStack = { type: WeaponType; ammo: number; reserve: number };
-type Obstacle = { id: string; kind: 'house' | 'tree' | 'rock' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number };
+type BiomeKind = 'grassland' | 'desert' | 'snow' | 'forest' | 'wetlands';
+type BiomeRegion = { id: string; kind: Exclude<BiomeKind, 'grassland'>; x: number; y: number; rx: number; ry: number; rotation: number };
+type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number; width: number };
+type BuildingSize = 'small' | 'medium' | 'large' | 'giant';
+type BuildingStyle = 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker';
+type Rect = { x: number; y: number; w: number; h: number };
+type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: BuildingSize; buildingStyle?: BuildingStyle };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
-type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'medkit' | 'wood' | 'ammo' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
+type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
 type Chest = { id: string; x: number; y: number };
-type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
+type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
+type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type Player = {
   id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
   moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean; drop: boolean;
@@ -50,10 +63,13 @@ type Player = {
 type FortmoddState = {
   players: Record<string, Player>;
   obstacles: Obstacle[];
+  biomes: BiomeRegion[];
+  roads: RoadSegment[];
   walls: Wall[];
   loot: Loot[];
   chests: Chest[];
   bullets: Bullet[];
+  explosions: Explosion[];
   storm: { x: number; y: number; radius: number };
   plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   nextEntityId: number;
@@ -83,17 +99,74 @@ function circleTouchesRect(x: number, y: number, radius: number, rect: { x: numb
   return distanceSquared(x, y, closestX, closestY) < radius * radius;
 }
 
+function buildingWallRects(building: Obstacle): Rect[] {
+  const x = building.x;
+  const y = building.y;
+  const w = building.w ?? 140;
+  const h = building.h ?? 105;
+  const t = 10;
+  const centerX = x + w / 2;
+  const doorHalf = Math.max(16, Math.min(23, w * 0.075));
+  const walls: Rect[] = [
+    { x, y, w, h: t },
+    { x, y: y + t, w: t, h: h - t },
+    { x: x + w - t, y: y + t, w: t, h: h - t },
+    { x, y: y + h - t, w: Math.max(0, w / 2 - doorHalf), h: t },
+    { x: centerX + doorHalf, y: y + h - t, w: Math.max(0, w / 2 - doorHalf), h: t },
+  ];
+  if (w >= 112 && h >= 88) {
+    const dividerY = y + h * 0.61;
+    const corridorHalf = Math.max(17, Math.min(24, w * 0.075));
+    walls.push(
+      { x: x + t, y: dividerY, w: Math.max(0, w / 2 - corridorHalf - t), h: t },
+      { x: centerX + corridorHalf, y: dividerY, w: Math.max(0, w / 2 - corridorHalf - t), h: t },
+    );
+    // Side rooms have door gaps, while the center remains a corridor from the entrance.
+    for (const fraction of [0.31, 0.69]) {
+      const wallX = x + w * fraction;
+      const doorY = y + h * 0.33;
+      const gap = Math.max(14, Math.min(19, h * 0.07));
+      walls.push(
+        { x: wallX - t / 2, y: y + t, w: t, h: Math.max(0, doorY - gap - y - t) },
+        { x: wallX - t / 2, y: doorY + gap, w: t, h: Math.max(0, dividerY - doorY - gap) },
+      );
+    }
+  }
+  if ((building.buildingSize === 'large' || building.buildingSize === 'giant') && w >= 190) {
+    const topDividerY = y + h * 0.31;
+    const gap = Math.max(17, Math.min(24, w * 0.075));
+    walls.push(
+      { x: x + t, y: topDividerY, w: Math.max(0, w / 2 - gap - t), h: t },
+      { x: centerX + gap, y: topDividerY, w: Math.max(0, w / 2 - gap - t), h: t },
+    );
+  }
+  if (building.buildingSize === 'giant' && w >= 290 && h >= 190) {
+    const innerY = y + h * 0.80;
+    walls.push(
+      { x: x + t, y: innerY, w: Math.max(0, w * 0.30 - t), h: t },
+      { x: x + w * 0.70, y: innerY, w: Math.max(0, w * 0.30 - t), h: t },
+    );
+  }
+  return walls.filter((wall) => wall.w > 1 && wall.h > 1);
+}
+
+function obstacleBlocksPoint(obstacle: Obstacle, x: number, y: number, radius: number): boolean {
+  if (obstacle.kind === 'bush') return false;
+  if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
+    const obstacleRadius = obstacle.r ?? 14;
+    return distanceSquared(x, y, obstacle.x, obstacle.y) < (radius + obstacleRadius) * (radius + obstacleRadius);
+  }
+  if (obstacle.kind === 'building') {
+    return buildingWallRects(obstacle).some((wall) => circleTouchesRect(x, y, radius, wall));
+  }
+  return circleTouchesRect(x, y, radius, { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 });
+}
+
 function positionBlocked(state: FortmoddState, x: number, y: number, radius: number, ignorePlayerId?: string): boolean {
-  if (x < radius + 8 || y < radius + 8 || x > WORLD_W - radius - 8 || y > WORLD_H - radius - 8) return true;
+  if (x < LAND_MARGIN + radius || y < LAND_MARGIN + radius || x > WORLD_W - LAND_MARGIN - radius || y > WORLD_H - LAND_MARGIN - radius) return true;
 
   for (const obstacle of state.obstacles) {
-    if (obstacle.kind === 'bush') continue;
-    if (obstacle.kind === 'tree' || obstacle.kind === 'rock') {
-      const obstacleRadius = obstacle.r ?? 12;
-      if (distanceSquared(x, y, obstacle.x, obstacle.y) < (radius + obstacleRadius) * (radius + obstacleRadius)) return true;
-    } else if (circleTouchesRect(x, y, radius, { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 })) {
-      return true;
-    }
+    if (obstacleBlocksPoint(obstacle, x, y, radius)) return true;
   }
 
   for (const wall of state.walls) {
@@ -131,10 +204,10 @@ function updatePlane(state: FortmoddState): void {
   if (!state.plane.active) return;
   state.plane.frame += 1;
   const progress = Math.min(1, state.plane.frame / 180);
-  const startX = 160;
-  const startY = 420;
-  const endX = WORLD_W - 160;
-  const endY = WORLD_H - 420;
+  const startX = LAND_MARGIN + 80;
+  const startY = LAND_MARGIN + 150;
+  const endX = WORLD_W - LAND_MARGIN - 80;
+  const endY = WORLD_H - LAND_MARGIN - 150;
   state.plane.x = startX + (endX - startX) * progress;
   state.plane.y = startY + (endY - startY) * progress;
   state.plane.angle = Math.atan2(endY - startY, endX - startX);
@@ -145,8 +218,8 @@ function beginParachuteDrop(state: FortmoddState, player: Player): void {
   player.inPlane = false;
   player.parachuting = true;
   player.parachuteFrames = 70;
-  player.x = clamp(state.plane.x + player.flightOffsetX, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
-  player.y = clamp(state.plane.y + player.flightOffsetY, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+  player.x = clamp(state.plane.x + player.flightOffsetX, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R);
+  player.y = clamp(state.plane.y + player.flightOffsetY, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R);
   player.fire = false;
   player.build = false;
   player.pickup = false;
@@ -158,109 +231,210 @@ function findLandingSpot(state: FortmoddState, ctx: any, x: number, y: number, i
     const steps = radius === 0 ? 1 : 16;
     for (let i = 0; i < steps; i += 1) {
       const angle = (i / steps) * TWO_PI;
-      const candidateX = clamp(x + Math.cos(angle) * radius, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
-      const candidateY = clamp(y + Math.sin(angle) * radius, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+      const candidateX = clamp(x + Math.cos(angle) * radius, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R);
+      const candidateY = clamp(y + Math.sin(angle) * radius, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R);
       if (!positionBlocked(state, candidateX, candidateY, PLAYER_R, ignorePlayerId)) return { x: candidateX, y: candidateY };
     }
   }
   return findSpawn(state, ctx, ignorePlayerId);
 }
 
-function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[] } {
-  const obstacles: Obstacle[] = [];
-  let obstacleId = 1;
-  const structures: Array<[Obstacle['kind'], number, number, number, number]> = [
-    // Westside Village
-    ['house', 340, 300, 150, 112], ['house', 670, 250, 160, 120], ['house', 1020, 390, 145, 110],
-    ['house', 390, 720, 175, 125], ['house', 850, 820, 150, 115], ['house', 1260, 760, 170, 120],
-    ['warehouse', 480, 1230, 230, 150], ['house', 980, 1470, 165, 125],
-    // Northern town
-    ['house', 1840, 260, 155, 112], ['house', 2180, 370, 160, 120], ['house', 2540, 260, 145, 110],
-    ['house', 2920, 420, 165, 122], ['warehouse', 3300, 300, 230, 155], ['house', 3720, 420, 155, 115],
-    ['house', 4110, 300, 165, 120], ['house', 4450, 610, 145, 110],
-    // Eastern docks and industrial district
-    ['warehouse', 3850, 1170, 250, 170], ['warehouse', 4210, 1460, 220, 155], ['tower', 4540, 1110, 76, 76],
-    ['house', 4180, 1900, 160, 120], ['ruins', 4480, 2250, 190, 125], ['warehouse', 3830, 2380, 235, 155],
-    // Southern town and farm
-    ['house', 3090, 2760, 165, 120], ['house', 3460, 3000, 160, 115], ['house', 3900, 2820, 155, 118],
-    ['farm', 2640, 3030, 270, 180], ['warehouse', 1970, 2970, 230, 150], ['house', 1570, 3090, 150, 110],
-    ['house', 1130, 2820, 160, 120], ['ruins', 720, 2990, 190, 132],
-    // Southern forest edge / old settlement
-    ['house', 300, 2490, 155, 115], ['house', 620, 2160, 165, 125], ['tower', 1120, 2250, 82, 82],
-    ['ruins', 1550, 2400, 180, 130], ['house', 1850, 2040, 145, 110],
-    // Extra cabins around the map, leaving the central starting clearing open
-    ['house', 250, 1670, 145, 108], ['house', 1310, 1920, 155, 112], ['house', 3200, 1850, 155, 115],
-    ['tower', 3420, 750, 78, 78], ['ruins', 2860, 2180, 175, 122],
-    // Lakes are non-traversable terrain features, not plain house tiles
-    ['lake', 1460, 420, 260, 155], ['lake', 340, 1880, 285, 180], ['lake', 3090, 1260, 330, 200],
-    ['lake', 3420, 2670, 270, 165], ['lake', 1830, 930, 235, 145],
-    ['crate', 1720, 310, 34, 34], ['crate', 1765, 325, 34, 34], ['crate', 3650, 1430, 34, 34],
-    // New expanded-map locations: Skyport, eastern wetlands and the southern highlands.
-    ['warehouse', 4930, 275, 250, 165], ['warehouse', 5300, 290, 250, 165],
-    ['house', 4985, 745, 150, 112], ['house', 5350, 835, 160, 118], ['tower', 5700, 930, 88, 88],
-    ['farm', 5080, 1190, 300, 195], ['ruins', 5480, 1560, 190, 130],
-    ['house', 4920, 1840, 150, 112], ['warehouse', 5360, 2040, 245, 160],
-    ['lake', 5700, 2390, 230, 160], ['house', 5000, 2635, 160, 118], ['tower', 5530, 2820, 86, 86],
-    ['farm', 5120, 3100, 300, 195], ['warehouse', 5535, 3460, 255, 170],
-    ['house', 5070, 3825, 155, 115], ['ruins', 4590, 3890, 185, 130],
-    ['house', 4080, 4120, 155, 115], ['lake', 3370, 4090, 270, 165],
-    ['farm', 2600, 4050, 300, 190], ['house', 1990, 4140, 150, 112],
-    ['warehouse', 1210, 3990, 235, 155], ['tower', 700, 4050, 84, 84],
-    ['lake', 430, 3650, 270, 165], ['house', 860, 3860, 155, 115],
+function generateBiomes(ctx: any): BiomeRegion[] {
+  const jitter = (span: number) => (ctx.rng() - 0.5) * span;
+  return [
+    { id: 'biome_desert_west', kind: 'desert', x: 1160 + jitter(650), y: 880 + jitter(540), rx: 560 + ctx.rng() * 180, ry: 410 + ctx.rng() * 170, rotation: jitter(0.8) },
+    { id: 'biome_desert_east', kind: 'desert', x: 4520 + jitter(550), y: 1120 + jitter(700), rx: 500 + ctx.rng() * 170, ry: 390 + ctx.rng() * 160, rotation: jitter(0.8) },
+    { id: 'biome_snow_south', kind: 'snow', x: 4680 + jitter(700), y: 3650 + jitter(440), rx: 640 + ctx.rng() * 180, ry: 450 + ctx.rng() * 160, rotation: jitter(0.7) },
+    { id: 'biome_snow_north', kind: 'snow', x: 1880 + jitter(750), y: 590 + jitter(300), rx: 440 + ctx.rng() * 150, ry: 330 + ctx.rng() * 120, rotation: jitter(0.9) },
+    { id: 'biome_forest', kind: 'forest', x: 940 + jitter(580), y: 3000 + jitter(520), rx: 650 + ctx.rng() * 180, ry: 500 + ctx.rng() * 140, rotation: jitter(0.9) },
+    { id: 'biome_wetlands', kind: 'wetlands', x: 3970 + jitter(650), y: 2270 + jitter(650), rx: 620 + ctx.rng() * 150, ry: 480 + ctx.rng() * 170, rotation: jitter(0.8) },
   ];
+}
 
-  for (const [kind, x, y, w, h] of structures) {
-    obstacles.push({ id: `${kind}_${obstacleId}`, kind, x, y, w, h, r: kind === 'tower' ? Math.min(w, h) / 2 : undefined });
-    obstacleId += 1;
+function biomeAtPoint(x: number, y: number, biomes: BiomeRegion[]): BiomeKind {
+  let best = Number.POSITIVE_INFINITY;
+  let selected: BiomeKind = 'grassland';
+  for (const biome of biomes) {
+    const dx = x - biome.x;
+    const dy = y - biome.y;
+    const cos = Math.cos(biome.rotation);
+    const sin = Math.sin(biome.rotation);
+    const rx = (dx * cos + dy * sin) / biome.rx;
+    const ry = (-dx * sin + dy * cos) / biome.ry;
+    const score = rx * rx + ry * ry;
+    if (score < 1 && score < best) { best = score; selected = biome.kind; }
+  }
+  return selected;
+}
+
+function overlapsRect(a: Rect, b: Rect, padding = 0): boolean {
+  return a.x < b.x + b.w + padding && a.x + a.w + padding > b.x && a.y < b.y + b.h + padding && a.y + a.h + padding > b.y;
+}
+
+function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: BiomeRegion[]; roads: RoadSegment[] } {
+  const biomes = generateBiomes(ctx);
+  const obstacles: Obstacle[] = [];
+  const chests: Chest[] = [];
+  const roads: RoadSegment[] = [];
+  let obstacleId = 1;
+  let chestId = 1;
+  const centerX = WORLD_W / 2;
+  const centerY = WORLD_H / 2;
+  const minX = LAND_MARGIN + 85;
+  const maxX = WORLD_W - LAND_MARGIN - 85;
+  const minY = LAND_MARGIN + 85;
+  const maxY = WORLD_H - LAND_MARGIN - 85;
+
+  const buildingRects = () => obstacles.filter((obstacle) => obstacle.kind === 'building' || obstacle.kind === 'lake' || obstacle.kind === 'tower' || obstacle.kind === 'ruins').map((obstacle) => ({ x: obstacle.x - 24, y: obstacle.y - 24, w: (obstacle.w ?? 60) + 48, h: (obstacle.h ?? 60) + 48 }));
+  const tryBuilding = (cx: number, cy: number, radius: number): boolean => {
+    const roll = ctx.rng();
+    const buildingSize: BuildingSize = roll < 0.08 ? 'giant' : roll < 0.24 ? 'large' : roll < 0.60 ? 'medium' : 'small';
+    const base = buildingSize === 'giant' ? [318, 232] : buildingSize === 'large' ? [222, 158] : buildingSize === 'medium' ? [154, 112] : [108, 82];
+    const w = Math.round(base[0] * (0.90 + ctx.rng() * 0.24));
+    const h = Math.round(base[1] * (0.90 + ctx.rng() * 0.24));
+    const x = clamp(cx + (ctx.rng() - 0.5) * radius * 2 - w / 2, minX, maxX - w);
+    const y = clamp(cy + (ctx.rng() - 0.5) * radius * 2 - h / 2, minY, maxY - h);
+    if (distanceSquared(x + w / 2, y + h / 2, centerX, centerY) < 430 * 430) return false;
+    const rect = { x, y, w, h };
+    if (buildingRects().some((other) => overlapsRect(rect, other, 32))) return false;
+    for (const obstacle of obstacles) {
+      if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus' || obstacle.kind === 'bush') {
+        if (obstacle.x > x - 40 && obstacle.x < x + w + 40 && obstacle.y > y - 40 && obstacle.y < y + h + 40) return false;
+      }
+    }
+    const styleRoll = ctx.rng();
+    const buildingStyle: BuildingStyle = styleRoll < 0.48 ? 'residential' : styleRoll < 0.70 ? 'warehouse' : styleRoll < 0.83 ? 'mansion' : styleRoll < 0.93 ? 'bunker' : 'hangar';
+    obstacles.push({ id: `building_${obstacleId++}`, kind: 'building', x, y, w, h, buildingSize, buildingStyle, biome: biomeAtPoint(x + w / 2, y + h / 2, biomes) });
+    return true;
+  };
+
+  // Random settlements: each round receives different locations, sizes, layouts and routes.
+  const settlements: Array<{ x: number; y: number; name: string }> = [];
+  const settlementNames = ['Sunset Market', 'Frostline', 'Mossy Hollow', 'Dry Creek', 'Bluewater', 'Old Quarry', 'Cedar Crossing', 'Snowcap Depot'];
+  for (let i = 0; i < 7; i += 1) {
+    let center: { x: number; y: number } | null = null;
+    for (let attempt = 0; attempt < 50 && !center; attempt += 1) {
+      const candidate = { x: minX + ctx.rng() * (maxX - minX), y: minY + ctx.rng() * (maxY - minY) };
+      if (distanceSquared(candidate.x, candidate.y, centerX, centerY) < 650 * 650) continue;
+      if (settlements.some((existing) => distanceSquared(existing.x, existing.y, candidate.x, candidate.y) < 720 * 720)) continue;
+      center = candidate;
+    }
+    if (center) settlements.push({ ...center, name: settlementNames[i] });
+  }
+  if (settlements.length < 5) {
+    for (const point of [{ x: 900, y: 950 }, { x: 5000, y: 900 }, { x: 900, y: 3550 }, { x: 5100, y: 3550 }, { x: 3250, y: 800 }]) {
+      if (settlements.every((existing) => distanceSquared(existing.x, existing.y, point.x, point.y) > 520 * 520)) settlements.push({ ...point, name: `Outpost ${settlements.length + 1}` });
+    }
   }
 
-  // Randomized nature makes every room's map varied while remaining deterministic.
-  for (let i = 0; i < 345; i += 1) {
-    let placed = false;
-    for (let attempt = 0; attempt < 18 && !placed; attempt += 1) {
-      const x = 70 + ctx.rng() * (WORLD_W - 140);
-      const y = 70 + ctx.rng() * (WORLD_H - 140);
-      if (distanceSquared(x, y, WORLD_W / 2, WORLD_H / 2) < 360 * 360) continue;
-      let overlaps = false;
-      for (const obstacle of obstacles) {
-        if (['tree', 'rock', 'bush'].includes(obstacle.kind)) {
-          const expandedRadius = (obstacle.r ?? 16) + 23;
-          if (distanceSquared(x, y, obstacle.x, obstacle.y) < expandedRadius * expandedRadius) { overlaps = true; break; }
-        } else {
-          const expanded = { x: obstacle.x - 24, y: obstacle.y - 24, w: (obstacle.w ?? 60) + 48, h: (obstacle.h ?? 60) + 48 };
-          if (x >= expanded.x && x <= expanded.x + expanded.w && y >= expanded.y && y <= expanded.y + expanded.h) { overlaps = true; break; }
-        }
+  for (let index = 0; index < settlements.length; index += 1) {
+    const settlement = settlements[index];
+    const count = 7 + Math.floor(ctx.rng() * 7);
+    for (let n = 0; n < count; n += 1) {
+      for (let attempt = 0; attempt < 35; attempt += 1) {
+        if (tryBuilding(settlement.x, settlement.y, 350)) break;
       }
-      if (overlaps) continue;
-      const roll = ctx.rng();
-      const kind: Obstacle['kind'] = roll < 0.49 ? 'tree' : roll < 0.73 ? 'rock' : 'bush';
-      obstacles.push({ id: `${kind}_${obstacleId}`, kind, x, y, r: kind === 'tree' ? 22 : kind === 'bush' ? 13 : 14 });
-      obstacleId += 1;
+    }
+    // A few settlement landmarks are randomized around the main cluster.
+    if (ctx.rng() > 0.22) {
+      const towerX = clamp(settlement.x + (ctx.rng() - 0.5) * 520, minX, maxX - 76);
+      const towerY = clamp(settlement.y + (ctx.rng() - 0.5) * 520, minY, maxY - 76);
+      obstacles.push({ id: `tower_${obstacleId++}`, kind: 'tower', x: towerX, y: towerY, w: 76, h: 76, r: 38, biome: biomeAtPoint(towerX, towerY, biomes) });
+    }
+    if (index > 0) {
+      const previous = settlements[index - 1];
+      roads.push({ id: `road_${index}`, x1: previous.x, y1: previous.y, x2: settlement.x, y2: settlement.y, width: 34 + ctx.rng() * 15 });
+    }
+  }
+
+  // Scatter farms, ruins, small depots and water features as additional procedural POIs.
+  for (let i = 0; i < 26; i += 1) {
+    const x = minX + ctx.rng() * (maxX - minX);
+    const y = minY + ctx.rng() * (maxY - minY);
+    if (distanceSquared(x, y, centerX, centerY) < 500 * 500) continue;
+    const biome = biomeAtPoint(x, y, biomes);
+    const roll = ctx.rng();
+    const kind: Obstacle['kind'] = biome === 'wetlands' && roll < 0.42 ? 'lake' : roll < 0.24 ? 'ruins' : roll < 0.46 ? 'farm' : roll < 0.64 ? 'crate' : 'lake';
+    const w = kind === 'lake' ? 160 + ctx.rng() * 150 : kind === 'farm' ? 130 + ctx.rng() * 90 : kind === 'ruins' ? 115 + ctx.rng() * 80 : 28 + ctx.rng() * 22;
+    const h = kind === 'lake' ? 95 + ctx.rng() * 90 : kind === 'farm' ? 105 + ctx.rng() * 70 : kind === 'ruins' ? 85 + ctx.rng() * 65 : 28 + ctx.rng() * 20;
+    if (buildingRects().some((rect) => overlapsRect({ x, y, w, h }, rect, 18))) continue;
+    obstacles.push({ id: `${kind}_${obstacleId++}`, kind, x, y, w, h, r: undefined, biome });
+  }
+
+  // Nature varies with biome: desert gets cactus and bare rock, snow gets pale pines and boulders.
+  for (let i = 0; i < 430; i += 1) {
+    let placed = false;
+    for (let attempt = 0; attempt < 22 && !placed; attempt += 1) {
+      const x = minX + 30 + ctx.rng() * (maxX - minX - 60);
+      const y = minY + 30 + ctx.rng() * (maxY - minY - 60);
+      if (distanceSquared(x, y, centerX, centerY) < 360 * 360) continue;
+      const biome = biomeAtPoint(x, y, biomes);
+      const r = ctx.rng();
+      let kind: Obstacle['kind'];
+      if (biome === 'desert') kind = r < 0.37 ? 'rock' : r < 0.68 ? 'cactus' : 'bush';
+      else if (biome === 'snow') kind = r < 0.52 ? 'tree' : r < 0.91 ? 'rock' : 'bush';
+      else if (biome === 'forest') kind = r < 0.70 ? 'tree' : r < 0.84 ? 'rock' : 'bush';
+      else if (biome === 'wetlands') kind = r < 0.48 ? 'tree' : r < 0.75 ? 'bush' : 'rock';
+      else kind = r < 0.45 ? 'tree' : r < 0.70 ? 'rock' : 'bush';
+      const radius = kind === 'tree' ? 20 + ctx.rng() * 6 : kind === 'cactus' ? 15 : kind === 'rock' ? 12 + ctx.rng() * 5 : 13;
+      if (obstacles.some((obstacle) => {
+        if (obstacle.kind === 'bush') return distanceSquared(x, y, obstacle.x, obstacle.y) < (radius + (obstacle.r ?? 13) + 12) ** 2;
+        if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') return distanceSquared(x, y, obstacle.x, obstacle.y) < (radius + (obstacle.r ?? 14) + 14) ** 2;
+        const rect = { x: obstacle.x - 22, y: obstacle.y - 22, w: (obstacle.w ?? 60) + 44, h: (obstacle.h ?? 60) + 44 };
+        return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+      })) continue;
+      obstacles.push({ id: `${kind}_${obstacleId++}`, kind, x, y, r: radius, biome });
       placed = true;
     }
   }
 
-  const chests: Chest[] = [];
-  for (let i = 0; i < 118; i += 1) {
-    for (let attempt = 0; attempt < 80; attempt += 1) {
-      const x = 95 + ctx.rng() * (WORLD_W - 190);
-      const y = 95 + ctx.rng() * (WORLD_H - 190);
-      let blocked = false;
-      for (const obstacle of obstacles) {
-        if (obstacle.kind === 'bush') continue;
-        if (['tree', 'rock'].includes(obstacle.kind)) {
-          if (distanceSquared(x, y, obstacle.x, obstacle.y) < ((obstacle.r ?? 14) + 28) ** 2) { blocked = true; break; }
-        } else if (circleTouchesRect(x, y, 20, { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 })) {
-          blocked = true; break;
+  const addChest = (x: number, y: number) => {
+    chests.push({ id: `chest_${chestId++}`, x, y });
+  };
+  // Outdoor chests use open ground; the map also puts extra loot chests in every building.
+  for (let i = 0; i < 110; i += 1) {
+    for (let attempt = 0; attempt < 90; attempt += 1) {
+      const x = minX + ctx.rng() * (maxX - minX);
+      const y = minY + ctx.rng() * (maxY - minY);
+      if (distanceSquared(x, y, centerX, centerY) < 100 * 100) continue;
+      if (obstacles.some((obstacle) => {
+        if (obstacle.kind === 'building') {
+          const outer = { x: obstacle.x - 10, y: obstacle.y - 10, w: (obstacle.w ?? 100) + 20, h: (obstacle.h ?? 80) + 20 };
+          return x >= outer.x && x <= outer.x + outer.w && y >= outer.y && y <= outer.y + outer.h;
         }
-      }
-      if (!blocked && !chests.some((chest) => distanceSquared(x, y, chest.x, chest.y) < 115 * 115)) {
-        chests.push({ id: `chest_${i + 1}`, x, y });
-        break;
-      }
+        if (obstacle.kind === 'bush') return false;
+        if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') return distanceSquared(x, y, obstacle.x, obstacle.y) < ((obstacle.r ?? 14) + 25) ** 2;
+        return circleTouchesRect(x, y, 18, { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 });
+      })) continue;
+      if (chests.some((chest) => distanceSquared(x, y, chest.x, chest.y) < 95 * 95)) continue;
+      addChest(x, y);
+      break;
     }
   }
-  return { obstacles, chests };
+
+  for (const building of obstacles.filter((obstacle) => obstacle.kind === 'building')) {
+    const w = building.w ?? 120;
+    const h = building.h ?? 90;
+    const candidates = [
+      { x: building.x + w * 0.18, y: building.y + h * 0.23 },
+      { x: building.x + w * 0.82, y: building.y + h * 0.23 },
+      { x: building.x + w * 0.18, y: building.y + h * 0.73 },
+      { x: building.x + w * 0.82, y: building.y + h * 0.73 },
+      { x: building.x + w * 0.50, y: building.y + h * 0.44 },
+      { x: building.x + w * 0.50, y: building.y + h * 0.18 },
+    ];
+    const count = building.buildingSize === 'giant' ? 6 : building.buildingSize === 'large' ? 4 : building.buildingSize === 'medium' ? 2 : 1;
+    let placed = 0;
+    for (const candidate of candidates) {
+      if (placed >= count) break;
+      if (buildingWallRects(building).some((wall) => circleTouchesRect(candidate.x, candidate.y, 13, wall))) continue;
+      if (chests.some((chest) => distanceSquared(candidate.x, candidate.y, chest.x, chest.y) < 38 * 38)) continue;
+      addChest(candidate.x, candidate.y);
+      placed += 1;
+    }
+  }
+
+  return { obstacles, chests, biomes, roads };
 }
 
 function chooseColorIndex(state: FortmoddState, id: string): number {
@@ -502,13 +676,16 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.winnerId = null;
   const map = createMap(ctx);
   state.obstacles = map.obstacles;
+  state.biomes = map.biomes;
+  state.roads = map.roads;
   state.chests = map.chests;
   state.walls = [];
   state.loot = [];
   state.bullets = [];
+  state.explosions = [];
   state.nextEntityId = 1;
   state.storm = { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 };
-  state.plane = { active: true, x: 160, y: 420, angle: Math.atan2(WORLD_H - 840, WORLD_W - 320), frame: 0 };
+  state.plane = { active: true, x: LAND_MARGIN + 80, y: LAND_MARGIN + 150, angle: Math.atan2(WORLD_H - LAND_MARGIN - 150 - (LAND_MARGIN + 150), WORLD_W - 2 * (LAND_MARGIN + 80)), frame: 0 };
 
   const ids = Object.keys(state.players).sort();
   for (const id of ids) state.players[id].deadFrames = 1;
@@ -551,8 +728,8 @@ function isWeaponType(type: Loot['type']): type is WeaponType {
 
 function startingWeaponAmmo(type: WeaponType): { ammo: number; reserve: number } {
   const magazine = WEAPONS[type].magazine;
-  const ammo = type === 'sniper' ? 1 : type === 'shotgun' ? 4 : Math.ceil(magazine * 0.75);
-  return { ammo, reserve: magazine * (type === 'sniper' ? 4 : 2) };
+  const ammo = type === 'sniper' || type === 'dmr' ? 1 : type === 'shotgun' ? 4 : type === 'grenade' ? 2 : Math.ceil(magazine * 0.75);
+  return { ammo, reserve: magazine * (type === 'sniper' || type === 'dmr' ? 4 : type === 'grenade' || type === 'launcher' ? 3 : 2) };
 }
 
 function equipLoot(player: Player, loot: Loot): boolean {
@@ -573,14 +750,14 @@ function equipLoot(player: Player, loot: Loot): boolean {
     return true;
   }
 
-  if (loot.type === 'shield') {
+  if (loot.type === 'shield' || loot.type === 'big_shield') {
     if (player.shield >= 100) return false;
-    player.shield = Math.min(100, player.shield + loot.amount);
+    player.shield = Math.min(100, player.shield + (loot.type === 'big_shield' ? 50 : loot.amount));
     return true;
   }
-  if (loot.type === 'medkit') {
+  if (loot.type === 'medkit' || loot.type === 'health_pack') {
     if (player.health >= 100) return false;
-    player.health = Math.min(100, player.health + loot.amount);
+    player.health = Math.min(100, player.health + (loot.type === 'health_pack' ? 60 : loot.amount));
     return true;
   }
   if (loot.type === 'wood') {
@@ -592,6 +769,12 @@ function equipLoot(player: Player, loot: Loot): boolean {
     const weapon = activeWeapon(player);
     if (!weapon) return false;
     weapon.reserve += loot.amount;
+    return true;
+  }
+  if (loot.type === 'ammo_box') {
+    const weapons = player.weapons.filter((weapon): weapon is WeaponStack => weapon !== null);
+    if (weapons.length === 0 || weapons.every((weapon) => weapon.reserve >= 300)) return false;
+    for (const weapon of weapons) weapon.reserve = Math.min(300, weapon.reserve + 45);
     return true;
   }
   if (loot.type === 'speed_boost') {
@@ -616,10 +799,11 @@ function equipLoot(player: Player, loot: Loot): boolean {
 function canCollectLoot(player: Player, loot: Loot, frame: number): boolean {
   if (loot.ignoredBotId === player.id && (loot.ignoredUntilFrame ?? 0) > frame) return false;
   if (isWeaponType(loot.type)) return player.weapons.some((weapon) => weapon === null);
-  if (loot.type === 'shield') return player.shield < 100;
-  if (loot.type === 'medkit') return player.health < 100;
+  if (loot.type === 'shield' || loot.type === 'big_shield') return player.shield < 100;
+  if (loot.type === 'medkit' || loot.type === 'health_pack') return player.health < 100;
   if (loot.type === 'wood') return player.wood < 500;
   if (loot.type === 'ammo') return activeWeapon(player) !== null;
+  if (loot.type === 'ammo_box') return player.weapons.some((weapon) => weapon !== null && weapon.reserve < 300);
   return loot.type === 'speed_boost' || loot.type === 'storm_guard' || loot.type === 'coin' || loot.type === 'magnet';
 }
 
@@ -702,9 +886,9 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
 
   if (nearestChestIndex >= 0 && nearestChestDist <= nearestLootDist) {
     const chest = state.chests.splice(nearestChestIndex, 1)[0];
-    const choices: Array<Loot['type']> = ['rifle', 'shotgun', 'smg', 'sniper', 'burst', 'heavy_pistol', 'shield', 'medkit', 'wood', 'ammo', 'speed_boost', 'storm_guard', 'coin', 'magnet'];
+    const choices: Array<Loot['type']> = ['rifle', 'carbine', 'shotgun', 'smg', 'sniper', 'dmr', 'burst', 'heavy_pistol', 'minigun', 'launcher', 'grenade', 'energy_blaster', 'shield', 'big_shield', 'medkit', 'health_pack', 'wood', 'ammo', 'ammo_box', 'speed_boost', 'storm_guard', 'coin', 'magnet'];
     const type = choices[Math.floor(ctx.rng() * choices.length)];
-    const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : type === 'coin' ? 3 + Math.floor(ctx.rng() * 8) : 1;
+    const amount = type === 'shield' ? 25 : type === 'medkit' ? 35 : type === 'wood' ? 35 : type === 'ammo' ? 30 : type === 'coin' ? 3 + Math.floor(ctx.rng() * 8) : type === 'ammo_box' ? 45 : type === 'health_pack' ? 60 : type === 'big_shield' ? 50 : 1;
     const weaponAmmo = isWeaponType(type) ? startingWeaponAmmo(type) : undefined;
     const item: Loot = {
       id: makeId(state, 'loot'),
@@ -733,7 +917,7 @@ function placeWall(state: FortmoddState, player: Player): void {
   const x = Math.floor(targetX / BUILD_SIZE) * BUILD_SIZE;
   const y = Math.floor(targetY / BUILD_SIZE) * BUILD_SIZE;
   const wallRect = { x, y, w: BUILD_SIZE, h: BUILD_SIZE };
-  if (x < 8 || y < 8 || x + BUILD_SIZE > WORLD_W - 8 || y + BUILD_SIZE > WORLD_H - 8) return;
+  if (x < LAND_MARGIN + 8 || y < LAND_MARGIN + 8 || x + BUILD_SIZE > WORLD_W - LAND_MARGIN - 8 || y + BUILD_SIZE > WORLD_H - LAND_MARGIN - 8) return;
   if (circleTouchesRect(player.x, player.y, PLAYER_R + 3, wallRect)) return;
 
   for (const obstacle of state.obstacles) {
@@ -816,6 +1000,7 @@ function finishRound(state: FortmoddState, ctx: any): void {
   state.phaseFrame = ctx.frame;
   state.winnerId = survivors.length === 1 ? survivors[0].id : null;
   state.bullets = [];
+  state.explosions = [];
   for (const player of Object.values(state.players)) {
     player.moveX = 0;
     player.moveY = 0;
@@ -829,23 +1014,43 @@ function finishRound(state: FortmoddState, ctx: any): void {
 
 function bulletHitsObstacle(bullet: Bullet, obstacle: Obstacle): boolean {
   if (obstacle.kind === 'bush') return false;
-  if (obstacle.kind === 'tree' || obstacle.kind === 'rock') {
+  if (obstacle.kind === 'building') {
+    return buildingWallRects(obstacle).some((wall) => bullet.x >= wall.x - 2 && bullet.x <= wall.x + wall.w + 2 && bullet.y >= wall.y - 2 && bullet.y <= wall.y + wall.h + 2);
+  }
+  if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
     const radius = (obstacle.r ?? 12) + 3;
     return distanceSquared(bullet.x, bullet.y, obstacle.x, obstacle.y) < radius * radius;
   }
   return bullet.x >= obstacle.x - 2 && bullet.x <= obstacle.x + (obstacle.w ?? 60) + 2 && bullet.y >= obstacle.y - 2 && bullet.y <= obstacle.y + (obstacle.h ?? 60) + 2;
 }
 
+function explodeAt(state: FortmoddState, owner: string, x: number, y: number, radius: number, damage: number): void {
+  state.explosions.push({ id: makeId(state, 'explosion'), owner, x, y, radius, life: 10, maxLife: 10 });
+  for (const player of Object.values(state.players)) {
+    if (player.eliminated || player.deadFrames > 0 || player.health <= 0) continue;
+    const distance = Math.sqrt(distanceSquared(x, y, player.x, player.y));
+    if (distance <= radius) damagePlayer(state, player, Math.max(8, Math.round(damage * (1 - distance / radius * 0.52))), owner);
+  }
+  for (const wall of state.walls) {
+    if (distanceSquared(x, y, wall.x + wall.w / 2, wall.y + wall.h / 2) <= radius * radius) wall.hp -= damage;
+  }
+  state.walls = state.walls.filter((wall) => wall.hp > 0);
+}
+
 function updateBullet(state: FortmoddState, bullet: Bullet): void {
   bullet.x += bullet.vx;
   bullet.y += bullet.vy;
   bullet.life -= 1;
-  if (bullet.life <= 0 || bullet.x < 0 || bullet.y < 0 || bullet.x > WORLD_W || bullet.y > WORLD_H) return;
+  if (bullet.life <= 0 || bullet.x < LAND_MARGIN || bullet.y < LAND_MARGIN || bullet.x > WORLD_W - LAND_MARGIN || bullet.y > WORLD_H - LAND_MARGIN) {
+    if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+    return;
+  }
 
   for (let i = 0; i < state.walls.length; i += 1) {
     const wall = state.walls[i];
     if (bullet.x >= wall.x && bullet.x <= wall.x + wall.w && bullet.y >= wall.y && bullet.y <= wall.y + wall.h) {
       wall.hp -= bullet.damage;
+      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
       bullet.life = 0;
       if (wall.hp <= 0) state.walls.splice(i, 1);
       return;
@@ -853,6 +1058,7 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
   }
   for (const obstacle of state.obstacles) {
     if (bulletHitsObstacle(bullet, obstacle)) {
+      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
       bullet.life = 0;
       return;
     }
@@ -861,7 +1067,8 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
     const target = state.players[id];
     if (id === bullet.owner || target.eliminated || target.deadFrames > 0) continue;
     if (distanceSquared(bullet.x, bullet.y, target.x, target.y) <= (PLAYER_R + 3) * (PLAYER_R + 3)) {
-      damagePlayer(state, target, bullet.damage, bullet.owner);
+      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage);
+      else damagePlayer(state, target, bullet.damage, bullet.owner);
       bullet.life = 0;
       return;
     }
@@ -888,13 +1095,14 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
       x: player.x + Math.cos(angle) * 20,
       y: player.y + Math.sin(angle) * 20,
       vx, vy, damage: stats.damage, life: 46,
+      ...((weapon.type === 'launcher' || weapon.type === 'grenade') ? { explosionRadius: weapon.type === 'grenade' ? 112 : 96 } : {}),
     });
   }
 }
 
 export default defineSim({
   name: 'fortmodd',
-  version: '11',
+  version: '15',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -910,12 +1118,15 @@ export default defineSim({
     return {
       players: {},
       obstacles: map.obstacles,
+      biomes: map.biomes,
+      roads: map.roads,
       walls: [],
       loot: [],
       chests: map.chests,
       bullets: [],
+      explosions: [],
       storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 },
-      plane: { active: false, x: 160, y: 420, angle: Math.atan2(WORLD_H - 840, WORLD_W - 320), frame: 0 },
+      plane: { active: false, x: LAND_MARGIN + 80, y: LAND_MARGIN + 150, angle: Math.atan2(WORLD_H - LAND_MARGIN - 150 - (LAND_MARGIN + 150), WORLD_W - 2 * (LAND_MARGIN + 80)), frame: 0 },
       nextEntityId: 1,
       frame: 0,
       roundFrame: 0,
@@ -971,6 +1182,7 @@ export default defineSim({
       state.phaseFrame = ctx.frame;
       state.roundFrame = 0;
       state.bullets = [];
+      state.explosions = [];
       return;
     }
 
@@ -1072,8 +1284,8 @@ export default defineSim({
       const jumpPressed = player.jump && !player.prevJump;
       if (player.inPlane) {
         if (state.plane.active) {
-          player.x = clamp(state.plane.x + player.flightOffsetX, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
-          player.y = clamp(state.plane.y + player.flightOffsetY, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+          player.x = clamp(state.plane.x + player.flightOffsetX, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R);
+          player.y = clamp(state.plane.y + player.flightOffsetY, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R);
         }
         if (jumpPressed || !state.plane.active) {
           beginParachuteDrop(state, player);
@@ -1157,6 +1369,8 @@ export default defineSim({
 
     for (const bullet of state.bullets) updateBullet(state, bullet);
     state.bullets = state.bullets.filter((bullet) => bullet.life > 0);
+    for (const explosion of state.explosions) explosion.life -= 1;
+    state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
     state.walls = state.walls.filter((wall) => wall.hp > 0);
 
     const survivors = Object.values(state.players).filter((player) => !player.eliminated && player.deadFrames === 0 && player.health > 0);

@@ -4,13 +4,13 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 
 ## Features in this build
 
-- A larger 6,000 × 4,500 top-down map with villages, warehouses, towers, ruins, a farm, lakes, crates, roads, grass zones, trees, bushes, rocks, and 118 randomized chests.
+- A procedural 6,000 × 4,500 island map with an ocean coastline, randomized settlement positions, small/medium/large/giant enterable buildings with interior rooms and corridors, desert and snow biomes, forests, wetlands, connecting dirt roads, trees, cactus, rocks, ruins, lakes and indoor/outdoor loot chests.
 - A main menu that lists Fortmodd rooms in modd.io's available regions (North America, South America, Europe, and Asia), with quick-join, join-region, create-region-server, refresh, and in-game server switching.
 - A waiting screen displays **WAITING FOR PLAYERS...**. Two named bots, **Starta** and **Bothan**, join rooms with one or two human players and are removed when three or more human players are connected.
 - Multiplayer movement and mouse aiming through modd.io's deterministic simulation. The character and weapon point toward the mouse, and `predict: 'world'` remains enabled so local shots and hits feel immediate.
-- Seven weapons: pistol, assault rifle, shotgun, SMG, sniper rifle, burst rifle, and heavy pistol, each with its own magazine, damage, firing interval, projectile speed, spread, and reload time.
+- Expanded weapon roster: pistol, heavy pistol, assault rifle, carbine, SMG, burst rifle, marksman rifle, sniper rifle, shotgun, minigun, grenade launcher, grenade, and energy blaster. Each has its own magazine, damage, firing interval, projectile speed, spread, and reload time. Explosive items create visible blast effects and use a dedicated synthetic game SFX.
 - Starta and Bothan attack any nearby living opponent, including each other, so they do not automatically team up against humans.
-- Health and shield, medkits, ammo, wood, coins, temporary speed boosts, storm protection, a loot magnet, a shrinking storm, and wooden-wall building.
+- Health and shield, large shields, health packs, ammo boxes, wood, coins, temporary speed boosts, storm protection, a loot magnet, new weapon drops, grenade/blast effects, pickup audio, a shrinking storm, and wooden-wall building.
 - Chest rewards are resolved immediately on the same interaction tick. Hold **E** and the closest chest or ground item is activated as soon as it is within 112 units (the loot magnet temporarily extends the range); the more generous reach avoids precise positioning and there is no pickup cooldown. The local input remains predicted with `predict: 'world'`.
 - A distinct color per player for each round. Colors remain stable during that round and are reassigned when the next round begins.
 - A visible ten-second countdown, airplane drop route, steerable parachute, and ten-second intermission. Eliminated players become spectators and stay out until the next round; when one survivor remains, a winner screen appears. After six minutes, overtime storm damage pressures the remaining players to finish the round.
@@ -38,17 +38,19 @@ Fortmodd/
   server.ts
   tsconfig.json
   package.json
+  README.md
+  assets/
+    fire_pistol.mp3
+    fire_rifle.mp3
+    fire_shotgun.mp3
+    reload.mp3
+    man_scream1.mp3
+    item_pickup.wav
+    explosion.wav
   client/
     index.html
     main.ts
     style.css
-  client/
-    assets/
-      fire_pistol.mp3
-      fire_rifle.mp3
-      fire_shotgun.mp3
-      reload.mp3
-      man_scream1.mp3
 ```
 
 ## Run with the modd.io SDK
@@ -96,7 +98,7 @@ The simulation automatically maintains two named bot opponents (Starta and Botha
 - New utility pickups: Speed Boost (15 seconds), Storm Guard (45 seconds), Loot Magnet (15 seconds), and Coins. They appear in chests and are applied immediately on pickup. Inventory slot changes now accept both keyboard shortcuts and direct clicks, with short key presses latched between simulation ticks.
 
 
-This release keeps the existing weapon roster and focuses new gameplay on the expanded map, plane/parachute drop, utility pickups, and more reliable inventory controls. It does not add grenade mechanics.
+This release includes additional virtual weapon classes, projectile blast effects for grenade and launcher pickups, utility loot, and procedural map generation.
 
 
 ## Update v0.8 — spectators and responsive input
@@ -142,3 +144,12 @@ This release keeps the existing weapon roster and focuses new gameplay on the ex
 - Added short, stylized muzzle-spark effects at the firing player's or bot's held item. Effects are detected from new projectile snapshots with an ammo-change fallback; multiple shotgun pellets in the same firing event do not create a burst of duplicate flashes.
 - Kept all five local audio files and the existing relative asset URLs unchanged. The project remains free of Rapier 2D.
 - Local static TypeScript checking passed with temporary SDK declarations. The actual network ping value and in-game visuals still need verification in a live modd.io match.
+
+
+## Update v0.15 — randomized island, biomes, enterable buildings, and loot
+
+- Rebuilds the island layout at the start of every round using the deterministic simulation RNG, changing settlement positions, building footprints and types, nature objects, roads, and chest locations.
+- Keeps the ocean surrounding the island, with sandy coastline, waves, and visible snow, desert, forest, wetland, and grassland regions.
+- Adds enterable small, medium, large, and giant structures with different styles, corridors, side rooms, interior chests, and matching movement collision.
+- Adds carbine, marksman rifle, minigun, grenade launcher, grenade, and energy blaster to the existing virtual arsenal, plus health packs, large shields, ammo boxes, speed boosts, storm protection, loot magnet, and coins. New weapons reuse the matching local fire-sound family; grenade/launcher blasts use the explosion effect, and loot pickup uses the pickup effect.
+- Kept the project free of Rapier 2D and did not modify the GitHub repository automatically.
