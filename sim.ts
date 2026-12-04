@@ -5,9 +5,9 @@ const WORLD_H = 4500;
 const PLAYER_R = 13;
 const BUILD_SIZE = 48;
 const TWO_PI = Math.PI * 2;
-const RESPAWN_FRAMES = 100;
+const VICTORY_FRAMES = 120; // 6 seconds to show the winner before intermission
 const STORM_START_FRAME = 600; // 30 seconds into each round
-const ROUND_DURATION_FRAMES = 7200; // 6 minutes per round
+const ROUND_DURATION_FRAMES = 7200; // after 6 minutes, overtime storm damage forces a final survivor
 const INTERMISSION_FRAMES = 200; // 10 seconds between rounds
 const MATCH_COUNTDOWN_FRAMES = 200; // 10-second countdown before the first match
 const PLAYER_COLOR_COUNT = 32;
@@ -36,7 +36,7 @@ type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'm
 type Chest = { id: string; x: number; y: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number };
 type Player = {
-  id: string; name: string; isBot: boolean; x: number; y: number; aim: number;
+  id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
   moveX: number; moveY: number; fire: boolean; build: boolean; pickup: boolean; reloadRequest: boolean;
   slot1: boolean; slot2: boolean; slot3: boolean; jump: boolean; prevJump: boolean;
   inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX: number; flightOffsetY: number;
@@ -60,8 +60,9 @@ type FortmoddState = {
   frame: number;
   roundFrame: number;
   round: number;
-  phase: 'waiting' | 'countdown' | 'playing' | 'intermission';
+  phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission';
   phaseFrame: number;
+  winnerId: string | null;
 };
 
 function makeId(state: FortmoddState, prefix: string): string {
@@ -102,7 +103,7 @@ function positionBlocked(state: FortmoddState, x: number, y: number, radius: num
   for (const id of Object.keys(state.players).sort()) {
     if (id === ignorePlayerId) continue;
     const other = state.players[id];
-    if (other.deadFrames > 0 || other.inPlane || other.parachuting) continue;
+    if (other.eliminated || other.deadFrames > 0 || other.inPlane || other.parachuting) continue;
     if (distanceSquared(x, y, other.x, other.y) < (radius + PLAYER_R) * (radius + PLAYER_R)) return true;
   }
   return false;
@@ -287,6 +288,7 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     id,
     name,
     isBot,
+    eliminated: false,
     x: spawn.x,
     y: spawn.y,
     aim: 0,
@@ -361,7 +363,7 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
     const id = ids[index];
     const bot = state.players[id];
     if (!bot.isBot) continue;
-    if (bot.deadFrames > 0 || state.phase !== 'playing') {
+    if (bot.eliminated || bot.deadFrames > 0 || state.phase !== 'playing') {
       bot.moveX = 0;
       bot.moveY = 0;
       bot.fire = false;
@@ -391,7 +393,7 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
       if (otherId === id) continue;
       const other = state.players[otherId];
       // Bots are opponents too: Starta and Bothan can target each other instead of teaming.
-      if (other.deadFrames > 0) continue;
+      if (other.eliminated || other.deadFrames > 0) continue;
       const d = distanceSquared(bot.x, bot.y, other.x, other.y);
       if (d < targetDistance) {
         targetDistance = d;
@@ -485,6 +487,7 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.phase = 'playing';
   state.phaseFrame = ctx.frame;
   state.roundFrame = 0;
+  state.winnerId = null;
   const map = createMap(ctx);
   state.obstacles = map.obstacles;
   state.chests = map.chests;
@@ -509,7 +512,7 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false; player.prevJump = false;
     player.prevBuild = false; player.prevPickup = false; player.prevReload = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
-    player.health = 100; player.shield = 0; player.deadFrames = 0;
+    player.health = 100; player.shield = 0; player.deadFrames = 0; player.eliminated = false;
     player.kills = 0; player.deaths = 0; player.wood = 50; player.coins = 0;
     player.weapons = [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null];
     player.activeSlot = 0; player.cooldown = 0; player.reloadFrames = 0; player.reloading = false;
@@ -702,21 +705,48 @@ function finishReload(player: Player): void {
 }
 
 function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string): void {
-  if (target.deadFrames > 0) return;
+  if (target.eliminated || target.deadFrames > 0) return;
   const shieldDamage = Math.min(target.shield, amount);
   target.shield -= shieldDamage;
   target.health -= amount - shieldDamage;
   if (target.health > 0) return;
 
   target.health = 0;
-  target.deadFrames = RESPAWN_FRAMES;
+  target.deadFrames = 0;
+  target.eliminated = true;
+  target.moveX = 0;
+  target.moveY = 0;
+  target.fire = false;
+  target.build = false;
+  target.pickup = false;
+  target.reloadRequest = false;
+  target.inPlane = false;
+  target.parachuting = false;
+  target.parachuteFrames = 0;
   target.deaths += 1;
   if (attackerId && attackerId !== target.id) {
     const attacker = state.players[attackerId];
-    if (attacker) attacker.kills += 1;
+    if (attacker && !attacker.eliminated) attacker.kills += 1;
   }
   spawnLoot(state, target.x + 18, target.y, 'wood', 20);
   spawnLoot(state, target.x - 18, target.y, 'ammo', 20);
+}
+
+function finishRound(state: FortmoddState, ctx: any): void {
+  const survivors = Object.values(state.players).filter((player) => !player.eliminated && player.deadFrames === 0 && player.health > 0);
+  state.phase = 'victory';
+  state.phaseFrame = ctx.frame;
+  state.winnerId = survivors.length === 1 ? survivors[0].id : null;
+  state.bullets = [];
+  for (const player of Object.values(state.players)) {
+    player.moveX = 0;
+    player.moveY = 0;
+    player.fire = false;
+    player.build = false;
+    player.pickup = false;
+    player.reloadRequest = false;
+    player.jump = false;
+  }
 }
 
 function bulletHitsObstacle(bullet: Bullet, obstacle: Obstacle): boolean {
@@ -751,7 +781,7 @@ function updateBullet(state: FortmoddState, bullet: Bullet): void {
   }
   for (const id of Object.keys(state.players).sort()) {
     const target = state.players[id];
-    if (id === bullet.owner || target.deadFrames > 0) continue;
+    if (id === bullet.owner || target.eliminated || target.deadFrames > 0) continue;
     if (distanceSquared(bullet.x, bullet.y, target.x, target.y) <= (PLAYER_R + 3) * (PLAYER_R + 3)) {
       damagePlayer(state, target, bullet.damage, bullet.owner);
       bullet.life = 0;
@@ -786,7 +816,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '7',
+  version: '8',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -814,6 +844,7 @@ export default defineSim({
       round: 0,
       phase: 'waiting',
       phaseFrame: 0,
+      winnerId: null,
     };
   },
 
@@ -886,6 +917,16 @@ export default defineSim({
       return;
     }
 
+    if (state.phase === 'victory') {
+      state.roundFrame = Math.max(0, ctx.frame - state.phaseFrame);
+      if (ctx.frame - state.phaseFrame >= VICTORY_FRAMES) {
+        state.phase = 'intermission';
+        state.phaseFrame = ctx.frame;
+        state.roundFrame = 0;
+      }
+      return;
+    }
+
     if (state.phase === 'intermission') {
       state.roundFrame = 0;
       if (ctx.frame - state.phaseFrame >= INTERMISSION_FRAMES) {
@@ -900,26 +941,21 @@ export default defineSim({
     }
 
     state.roundFrame = ctx.frame - state.phaseFrame;
-    if (state.roundFrame >= ROUND_DURATION_FRAMES) {
-      state.phase = 'intermission';
-      state.phaseFrame = ctx.frame;
-      state.roundFrame = ROUND_DURATION_FRAMES;
-      state.bullets = [];
-      for (const id of playerIds) {
-        const p = state.players[id];
-        p.fire = false; p.build = false; p.pickup = false; p.reloadRequest = false;
-        p.moveX = 0; p.moveY = 0;
-      }
-      return;
-    }
-
     updatePlane(state);
     updateBotInputs(state, ctx);
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
-    state.storm.radius = Math.max(170, 3800 - ticksAfterStart * 0.54);
+    state.storm.radius = state.roundFrame < ROUND_DURATION_FRAMES
+      ? Math.max(170, 3800 - ticksAfterStart * 0.54)
+      : Math.max(0, 170 - (state.roundFrame - ROUND_DURATION_FRAMES) * 0.02);
 
     for (const id of playerIds) {
       const player = state.players[id];
+      if (player.eliminated) {
+        player.moveX = 0; player.moveY = 0;
+        player.fire = false; player.build = false; player.pickup = false; player.reloadRequest = false;
+        player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false;
+        continue;
+      }
       if (player.deadFrames > 0) {
         player.deadFrames -= 1;
         if (player.deadFrames === 0) {
@@ -1007,21 +1043,25 @@ export default defineSim({
         if (!positionBlocked(state, player.x, nextY, PLAYER_R, player.id)) player.y = nextY;
       }
 
-      if (player.slot1 && !player.prevSlot1 && player.weapons[0]) {
+      // Slot selection is level-triggered and idempotent: the client keeps taps latched
+      // for several input samples, so a short press cannot vanish between server ticks.
+      if (player.slot1 && player.activeSlot !== 0) {
         player.activeSlot = 0; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
-      if (player.slot2 && !player.prevSlot2 && player.weapons[1]) {
+      if (player.slot2 && player.activeSlot !== 1) {
         player.activeSlot = 1; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
-      if (player.slot3 && !player.prevSlot3 && player.weapons[2]) {
+      if (player.slot3 && player.activeSlot !== 2) {
         player.activeSlot = 2; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
       if (player.build && !player.prevBuild) placeWall(state, player);
       if (player.reloadRequest && !player.prevReload) beginReload(player);
       if (player.fire) shoot(state, player, ctx);
 
-      if (player.stormGuardFrames <= 0 && state.roundFrame % 20 === 0 && distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
-        damagePlayer(state, player, 4);
+      const outsideStorm = distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius;
+      const overtime = state.roundFrame >= ROUND_DURATION_FRAMES;
+      if (player.stormGuardFrames <= 0 && state.roundFrame % 20 === 0 && (outsideStorm || overtime)) {
+        damagePlayer(state, player, overtime ? 12 : 4);
       }
 
       player.prevBuild = player.build;
@@ -1036,5 +1076,8 @@ export default defineSim({
     for (const bullet of state.bullets) updateBullet(state, bullet);
     state.bullets = state.bullets.filter((bullet) => bullet.life > 0);
     state.walls = state.walls.filter((wall) => wall.hp > 0);
+
+    const survivors = Object.values(state.players).filter((player) => !player.eliminated && player.deadFrames === 0 && player.health > 0);
+    if (survivors.length <= 1) finishRound(state, ctx);
   },
 });

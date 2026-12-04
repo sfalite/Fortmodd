@@ -12,8 +12,8 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 - Starta and Bothan attack any nearby living opponent, including each other, so they do not automatically team up against humans.
 - Health and shield, medkits, ammo, wood, coins, temporary speed boosts, storm protection, a loot magnet, a shrinking storm, and wooden-wall building.
 - Chest rewards are resolved immediately on the same interaction tick. Hold **E** and the closest chest or ground item is activated as soon as it is within 112 units (the loot magnet temporarily extends the range); the more generous reach avoids precise positioning and there is no pickup cooldown. The local input remains predicted with `predict: 'world'`.
-- A distinct color per player for the current round. The color remains the same after death/respawn and is reassigned only when the next round begins.
-- A visible ten-second countdown before the first match, an airplane drop route and steerable parachute at round start, six-minute rounds, and a ten-second intermission between rounds. Players keep respawning within a round; each new round resets the map, equipment, stats, and player colors.
+- A distinct color per player for each round. Colors remain stable during that round and are reassigned when the next round begins.
+- A visible ten-second countdown, airplane drop route, steerable parachute, and ten-second intermission. Eliminated players become spectators and stay out until the next round; when one survivor remains, a winner screen appears. After six minutes, overtime storm damage pressures the remaining players to finish the round.
 - Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.
 
 This is still a playable foundation rather than a full Fortnite feature set: it has an arcade plane-and-parachute drop, but no full building editor or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
@@ -25,7 +25,7 @@ This is still a playable foundation rather than a full Fortnite feature set: it 
 - **Hold E** — open a nearby chest or pick up nearby loot immediately; the game interacts as soon as you enter range
 - **Q** — build a wooden wall (10 wood)
 - **R** — reload
-- **1 / 2 / 3 or click a slot** — select an occupied inventory slot; quick taps are latched so they are less likely to be missed
+- **1 / 2 / 3 or click a slot** — select an inventory slot; quick taps are latched across multiple input samples
 - **Space** — jump from the plane; steer the parachute with WASD
 
 ## Project structure
@@ -78,7 +78,7 @@ The archive intentionally omits `node_modules`, generated build output, and logi
 
 ## Bots
 
-The simulation automatically maintains two named bot opponents (Starta and Bothan) when one or two human players are connected, and removes both when 3 or more human players are connected. Starta and Bothan move toward chests and loot, collect items, choose the nearest living opponent regardless of whether that opponent is human or bot, fire their weapons, and respawn using the same match rules as human players. Rifle fire has a 100 ms interval, pistol 250 ms, shotgun 600 ms, and the new SMG, sniper, burst rifle, and heavy pistol have separate tunable firing rates. The SDK predicts the deterministic world locally so shots and hits appear immediately for the shooter. Bot entities live in the deterministic simulation state and are removed when the room has no human players. Shooting responsiveness uses whole-world prediction (`predict: 'world'`) plus weapon-specific firing intervals. This version deliberately leaves that prediction setting unchanged.
+The simulation automatically maintains two named bot opponents (Starta and Bothan) when one or two human players are connected, and removes both when 3 or more human players are connected. Starta and Bothan move toward chests and loot, collect items, choose the nearest living opponent regardless of whether that opponent is human or bot, and fire their weapons. In the battle-royale round rules, an eliminated bot also stays out until the next round. Rifle fire has a 100 ms interval, pistol 250 ms, shotgun 600 ms, and the new SMG, sniper, burst rifle, and heavy pistol have separate tunable firing rates. The SDK predicts the deterministic world locally so shots and hits appear immediately for the shooter. Bot entities live in the deterministic simulation state and are removed when the room has no human players. Shooting responsiveness uses whole-world prediction (`predict: 'world'`) plus weapon-specific firing intervals. This version deliberately leaves that prediction setting unchanged.
 
 
 ## New update — map, drop route, utility loot, and controls
@@ -89,3 +89,11 @@ The simulation automatically maintains two named bot opponents (Starta and Botha
 
 
 This release keeps the existing weapon roster and focuses new gameplay on the expanded map, plane/parachute drop, utility pickups, and more reliable inventory controls. It does not add grenade mechanics.
+
+
+## Update v0.8 — spectators and responsive input
+
+- Eliminations are permanent for the current round: eliminated players enter spectator mode, the camera follows the last living player, and the winner is shown when only one survivor remains. The next round resets eliminations.
+- Rounds no longer end simply because six minutes elapsed. Overtime storm damage continues until a last survivor remains.
+- Keyboard actions (Space, 1–3, Q, R, and E tap) are latched for several input samples so short presses are less likely to be lost between client frames and the 20 Hz simulation. Inventory slot selection is idempotent and also allows selecting an empty slot.
+- This build remains based on the version without Rapier 2D.
