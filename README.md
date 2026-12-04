@@ -1,6 +1,6 @@
 # Fortmodd
 
-**Build v0.16 — animated ocean, ten-second winner scoreboard, cumulative wins, and contextual cursor.**
+**Build v0.17 — solid-object chest visibility, fully randomized biomes, and per-round combat stats.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
@@ -14,6 +14,9 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 - Starta and Bothan attack any nearby living opponent, including each other, so they do not automatically team up against humans.
 - Health and shield, large shields, health packs, ammo boxes, wood, coins, temporary speed boosts, storm protection, a loot magnet, new weapon drops, grenade/blast effects, pickup audio, a shrinking storm, and wooden-wall building.
 - Chest rewards are resolved immediately on the same interaction tick. Hold **E** and the closest chest or ground item is activated as soon as it is within 112 units (the loot magnet temporarily extends the range); the more generous reach avoids precise positioning and there is no pickup cooldown. The local input remains predicted with `predict: 'world'`.
+- Chest opening now requires a clear line of sight: building walls, player-built walls, trees, rocks, cactus, and other solid map objects block interaction. Bots use the same visibility test when choosing a chest target.
+- Biomes are rolled anew for every round: desert, snow, forest, and wetlands each receive one to three randomized elliptical regions with independently randomized positions, dimensions, and rotations; grassland fills the remaining map.
+- Kills, deaths, and damage dealt reset at each new round, while cumulative wins are preserved and synchronized by player ID.
 - A distinct color per player for each round. Colors remain stable during that round and are reassigned when the next round begins.
 - A visible ten-second countdown, airplane drop route, steerable parachute, and ten-second winner-screen countdown before the next round. Eliminated players become spectators and stay out until the next round; when one survivor remains, a winner screen appears. After six minutes, overtime storm damage pressures the remaining players to finish the round.
 - Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.

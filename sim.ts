@@ -162,6 +162,67 @@ function obstacleBlocksPoint(obstacle: Obstacle, x: number, y: number, radius: n
   return circleTouchesRect(x, y, radius, { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 });
 }
 
+function segmentIntersectsRect(x1: number, y1: number, x2: number, y2: number, rect: Rect): boolean {
+  // Liang-Barsky line clipping: true when the segment enters a solid rectangle.
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let tMin = 0;
+  let tMax = 1;
+  const tests: Array<[number, number]> = [
+    [-dx, x1 - rect.x],
+    [dx, rect.x + rect.w - x1],
+    [-dy, y1 - rect.y],
+    [dy, rect.y + rect.h - y1],
+  ];
+  for (const [p, q] of tests) {
+    if (Math.abs(p) < 1e-9) {
+      if (q < 0) return false;
+      continue;
+    }
+    const t = q / p;
+    if (p < 0) tMin = Math.max(tMin, t);
+    else tMax = Math.min(tMax, t);
+    if (tMin > tMax) return false;
+  }
+  return true;
+}
+
+function pointSegmentDistanceSquared(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared <= 1e-9) return distanceSquared(px, py, x1, y1);
+  const t = clamp(((px - x1) * dx + (py - y1) * dy) / lengthSquared, 0, 1);
+  const nearestX = x1 + dx * t;
+  const nearestY = y1 + dy * t;
+  return distanceSquared(px, py, nearestX, nearestY);
+}
+
+function hasLineOfSightToChest(state: FortmoddState, player: Player, chest: Chest): boolean {
+  const x1 = player.x;
+  const y1 = player.y;
+  const x2 = chest.x;
+  const y2 = chest.y;
+  for (const obstacle of state.obstacles) {
+    if (obstacle.kind === 'bush') continue; // bushes are intentionally traversable and do not block interaction.
+    if (obstacle.kind === 'building') {
+      if (buildingWallRects(obstacle).some((wall) => segmentIntersectsRect(x1, y1, x2, y2, wall))) return false;
+      continue;
+    }
+    if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
+      const solidRadius = (obstacle.r ?? 14) + 3;
+      if (pointSegmentDistanceSquared(obstacle.x, obstacle.y, x1, y1, x2, y2) <= solidRadius * solidRadius) return false;
+      continue;
+    }
+    const rect = { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 };
+    if (segmentIntersectsRect(x1, y1, x2, y2, rect)) return false;
+  }
+  for (const wall of state.walls) {
+    if (segmentIntersectsRect(x1, y1, x2, y2, wall)) return false;
+  }
+  return true;
+}
+
 function positionBlocked(state: FortmoddState, x: number, y: number, radius: number, ignorePlayerId?: string): boolean {
   if (x < LAND_MARGIN + radius || y < LAND_MARGIN + radius || x > WORLD_W - LAND_MARGIN - radius || y > WORLD_H - LAND_MARGIN - radius) return true;
 
@@ -240,15 +301,38 @@ function findLandingSpot(state: FortmoddState, ctx: any, x: number, y: number, i
 }
 
 function generateBiomes(ctx: any): BiomeRegion[] {
-  const jitter = (span: number) => (ctx.rng() - 0.5) * span;
-  return [
-    { id: 'biome_desert_west', kind: 'desert', x: 1160 + jitter(650), y: 880 + jitter(540), rx: 560 + ctx.rng() * 180, ry: 410 + ctx.rng() * 170, rotation: jitter(0.8) },
-    { id: 'biome_desert_east', kind: 'desert', x: 4520 + jitter(550), y: 1120 + jitter(700), rx: 500 + ctx.rng() * 170, ry: 390 + ctx.rng() * 160, rotation: jitter(0.8) },
-    { id: 'biome_snow_south', kind: 'snow', x: 4680 + jitter(700), y: 3650 + jitter(440), rx: 640 + ctx.rng() * 180, ry: 450 + ctx.rng() * 160, rotation: jitter(0.7) },
-    { id: 'biome_snow_north', kind: 'snow', x: 1880 + jitter(750), y: 590 + jitter(300), rx: 440 + ctx.rng() * 150, ry: 330 + ctx.rng() * 120, rotation: jitter(0.9) },
-    { id: 'biome_forest', kind: 'forest', x: 940 + jitter(580), y: 3000 + jitter(520), rx: 650 + ctx.rng() * 180, ry: 500 + ctx.rng() * 140, rotation: jitter(0.9) },
-    { id: 'biome_wetlands', kind: 'wetlands', x: 3970 + jitter(650), y: 2270 + jitter(650), rx: 620 + ctx.rng() * 150, ry: 480 + ctx.rng() * 170, rotation: jitter(0.8) },
+  // Every new map rolls a fresh set of biome centers, counts, footprints, and rotations.
+  // At least one region of each special biome is guaranteed; grassland fills the gaps.
+  const configs = [
+    { kind: 'desert' as const, minRx: 300, maxRx: 760, minRy: 240, maxRy: 650 },
+    { kind: 'snow' as const, minRx: 320, maxRx: 820, minRy: 250, maxRy: 650 },
+    { kind: 'forest' as const, minRx: 340, maxRx: 850, minRy: 260, maxRy: 720 },
+    { kind: 'wetlands' as const, minRx: 280, maxRx: 720, minRy: 220, maxRy: 590 },
   ];
+  const biomes: BiomeRegion[] = [];
+  for (const config of configs) {
+    const count = 1 + Math.floor(ctx.rng() * 3); // one to three patches of each biome
+    for (let index = 0; index < count; index += 1) {
+      const rx = config.minRx + ctx.rng() * (config.maxRx - config.minRx);
+      const ry = config.minRy + ctx.rng() * (config.maxRy - config.minRy);
+      const minX = LAND_MARGIN + rx + 12;
+      const maxX = WORLD_W - LAND_MARGIN - rx - 12;
+      const minY = LAND_MARGIN + ry + 12;
+      const maxY = WORLD_H - LAND_MARGIN - ry - 12;
+      const x = minX + ctx.rng() * Math.max(1, maxX - minX);
+      const y = minY + ctx.rng() * Math.max(1, maxY - minY);
+      biomes.push({
+        id: `biome_${config.kind}_${index + 1}`,
+        kind: config.kind,
+        x,
+        y,
+        rx,
+        ry,
+        rotation: (ctx.rng() - 0.5) * Math.PI,
+      });
+    }
+  }
+  return biomes;
 }
 
 function biomeAtPoint(x: number, y: number, biomes: BiomeRegion[]): BiomeKind {
@@ -633,7 +717,7 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
     let nearestDistance = Number.POSITIVE_INFINITY;
     for (const chest of state.chests) {
       const d = distanceSquared(bot.x, bot.y, chest.x, chest.y);
-      if (d < nearestDistance) {
+      if (d < nearestDistance && hasLineOfSightToChest(state, bot, chest)) {
         nearestDistance = d;
         targetX = chest.x;
         targetY = chest.y;
@@ -704,7 +788,14 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.prevBuild = false; player.prevPickup = false; player.prevReload = false; player.prevDrop = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
     player.health = 100; player.shield = 0; player.deadFrames = 0; player.eliminated = false;
-    player.kills = 0; player.deaths = 0; player.damageDealt = 0; player.wood = 50; player.coins = 0;
+    // Per-round combat statistics reset; cumulative wins are intentionally retained.
+    player.wins = Math.max(player.wins ?? 0, state.winsById[player.id] ?? 0);
+    state.winsById[player.id] = player.wins;
+    player.kills = 0;
+    player.deaths = 0;
+    player.damageDealt = 0;
+    player.wood = 50;
+    player.coins = 0;
     player.weapons = [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null];
     player.activeSlot = 0; player.cooldown = 0; player.reloadFrames = 0; player.reloading = false;
     player.inPlane = true; player.parachuting = false; player.parachuteFrames = 0;
@@ -869,7 +960,7 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   for (let i = 0; i < state.chests.length; i += 1) {
     const chest = state.chests[i];
     const d = distanceSquared(player.x, player.y, chest.x, chest.y);
-    if (d < nearestChestDist) {
+    if (d < nearestChestDist && hasLineOfSightToChest(state, player, chest)) {
       nearestChestDist = d;
       nearestChestIndex = i;
     }
@@ -1116,7 +1207,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '15',
+  version: '16',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
