@@ -1,6 +1,6 @@
-# Fortmodd v27 — Rapier 2D Physics Integration
+# Fortmodd v28 — Physics & Multiplayer Overhaul
 
-**Build v0.27 — deterministic Rapier 2D through the modd.io SDK, extending physics from the v26 player-only pilot to actors, vehicles, solid map geometry, buildable walls and pickup sensors.**
+**Build v0.28 — deterministic Rapier 2D through the modd.io SDK, expanding full-world collisions with sector-activated dynamic props, physical destruction fragments, smoother remote rendering, interactive city devices and weather effects.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
@@ -35,6 +35,18 @@ This is still a playable foundation rather than a full Fortnite feature set: it 
 - Entity body handles are stored as numeric IDs in simulation state. Bodies are created in stable entity-ID order; removed/dead entities are cleaned from the physics world. Physics actors are paused/removed during waiting, countdown, elimination, respawn, the plane and parachute states as appropriate.
 - **Validation status:** a local TypeScript parser/syntax check with temporary declarations passed, the package JSON files parse, and the ZIP archive is checked for integrity. The official `npx moddio test`, cross-engine determinism checks, and a real two-client room test have not been run in this environment and must be performed after importing the ZIP into the modd.io SDK setup.
 
+## Physics & Multiplayer Overhaul (v28)
+
+- **Pushable props:** the procedural map now includes movable crates and barrels with proper Rapier rigid bodies, rotation, friction, bounce, hit points and loot/debris on destruction. Props remain as inexpensive fixed colliders when distant and become dynamic near living players; an activation/release hysteresis prevents constant body recreation around the distance threshold.
+- **Physical destruction fragments:** a small, capped set of building/object fragments uses Rapier bodies and collides with actors and solid geometry; the remaining particles stay renderer-only to protect performance. The number of live physical fragments is capped at 28.
+- **Vehicle handling:** cars, trucks, buses and boats accelerate toward the requested direction instead of switching instantly to full target speed. Coasting, different acceleration values, gradual turning, rain/snow traction changes, collision response and vehicle-to-prop pushing are preserved through Rapier.
+- **Remote smoothing:** renderer-only correction offsets now cover remote vehicles, NPCs, nearby physics props and physical fragments as well as players/plane corrections. Simulation state remains authoritative and `predict: 'world'` is unchanged; no second client prediction timeline is added.
+- **Interactive city devices:** each settlement can generate physical open/close gates, traffic signals and paired lift pads. Press **E** close to a gate to open/close it, close to a signal to switch the light, or at a lift pad to travel to its paired pad. A gate cannot close through an actor. Traffic lights change state automatically as well.
+- **Weather visuals and handling:** active rain, snow, sand and fog now add lightweight screen-space weather effects when the camera is close enough. Rain and snow influence player pace and vehicle traction/acceleration inside the event area.
+- **Performance work:** renderer viewport culling remains active; dynamic props are activated only within nearby player sectors; physical debris is capped; body count/dynamic/static counts are sampled once per second instead of walking the entire Rapier world every simulation tick. Static map structures keep consolidated collider bodies where possible.
+- **F3 collision diagnostics:** besides FPS, ping, simulation Hz, render time and correction distance, the overlay now displays Rapier body counts, dynamic/static counts, actors, props, physical fragments and city-device totals. When F3 is enabled, approximate collider outlines are drawn over players, NPCs, vehicles, props, walls, gates and solid terrain features.
+- **Validation limits:** the source passes a local TypeScript no-emit check using temporary type declarations, JSON files parse, and the ZIP integrity is checked. The SDK's official `moddio test` determinism run and a real two-client modd.io session have not been run in this environment; test vehicle pushing, gates/lifts, weather transitions and collision restoration in the platform after importing.
+
 ## Big World Update (v25)
 
 - **Unique points of interest:** randomized towns and named districts including a harbor, airfield, quarry, research site, snowy town, desert outpost, forest village and market; landmarks appear on the world and minimap.
@@ -53,7 +65,7 @@ The main simulation still uses `predict: 'world'`. Viewport culling is visual on
 
 - **WASD / arrow keys** — move
 - **Mouse** — aim; hold left mouse button to fire
-- **E** — interact with nearby chests or loot, enter/exit vehicles, or ask a merchant for healing; chests and loot respond as soon as you enter range
+- **E** — interact with nearby chests or loot, enter/exit vehicles, ask a merchant for healing, open/close gates, switch traffic lights, or use a lift pad
 - **Q** — build a wooden wall (10 wood)
 - **G** — drop the selected weapon onto the ground
 - **R** — reload
@@ -141,7 +153,7 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Eliminations are permanent for the current round: eliminated players enter spectator mode, the camera follows the last living player, and the winner is shown when only one survivor remains. The next round resets eliminations.
 - Rounds no longer end simply because six minutes elapsed. Overtime storm damage continues until a last survivor remains.
 - Keyboard actions (Space, 1–3, Q, R, and E tap) are latched for several input samples so short presses are less likely to be lost between client frames and the 20 Hz simulation. Inventory slot selection is idempotent and also allows selecting an empty slot.
-- This build remains based on the version without Rapier 2D.
+- Historical note: v0.8 predated the Rapier integration. Fortmodd v27 and v28 use the deterministic Rapier 2D adapter provided by the modd.io SDK.
 
 
 ## Update v0.9 — minimap markers and weapon audio
@@ -149,7 +161,7 @@ This release includes additional virtual weapon classes, projectile blast effect
 - The top-right minimap now marks chests, ground loot, houses, warehouses, trees, rocks, bushes, lakes, towers, ruins, farms, and crates, with a compact legend. Player markers, the plane, and the storm boundary remain visible above the map detail.
 - Added the three supplied local audio assets for the client: `fire_pistol.mp3`, `fire_rifle.mp3`, and `fire_shotgun.mp3`.
 - Pistol and heavy pistol use `fire_pistol`; assault rifle, SMG, sniper rifle, and burst rifle use `fire_rifle`; shotgun uses `fire_shotgun`. A small audio voice pool supports repeated shots without tying audio playback to remote players.
-- No Rapier 2D dependency was added.
+- Historical note: no Rapier dependency was included in v0.9; the deterministic SDK-backed Rapier integration was introduced in v27 and expanded in v28.
 
 
 ## Update v0.10 — spatial audio and floor-weapon inventory
@@ -159,7 +171,7 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Opening a chest now spawns its reward on the ground. Press E again to collect the drop; weapon drops preserve their remaining ammo and reserve.
 - Weapons can only be collected when an inventory slot is empty. A full three-slot inventory cannot silently replace a weapon.
 - Press G to drop the active weapon; the selected slot becomes empty. Eliminated players also drop their carried weapons. Bots pulse interactions so they can open chests and collect ground drops, and can discard a fully exhausted active weapon if all slots are occupied.
-- No Rapier 2D dependency was added. Web Audio spatialisation falls back to normal HTML audio if the browser does not support the spatial nodes.
+- Historical note: no Rapier dependency was included in v0.9; the deterministic SDK-backed Rapier integration was introduced in v27 and expanded in v28. Web Audio spatialisation falls back to normal HTML audio if the browser does not support the spatial nodes.
 
 
 ## Update v0.11 — empty-slot visuals and reliable audio playback

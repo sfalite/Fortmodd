@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd: procedural 2D multiplayer battle royale using deterministic Rapier 2D physics through the modd.io SDK, with dynamic vehicles, NPCs, buildings and multiplayer prediction.",
+  "description": "Fortmodd: procedural 2D multiplayer battle royale using deterministic Rapier 2D physics through the modd.io SDK, with sector-activated dynamic props, interactive city devices, weather response, destructible debris and multiplayer diagnostics.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
