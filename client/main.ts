@@ -230,6 +230,152 @@ type GameState = {
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
 };
 
+type PlayerSnapshot = {
+  t: number;
+  frame: number;
+  x: number;
+  y: number;
+  aim: number;
+  deadFrames: number;
+  eliminated: boolean;
+  inPlane: boolean;
+  parachuting: boolean;
+};
+
+// Avatars are drawn from a short snapshot buffer instead of jumping directly
+// between 20 Hz updates. Remote players use a small interpolation delay; the local
+// predicted player uses only short extrapolation to keep controls feeling immediate.
+// The authoritative/predicted GameState is never changed.
+const PLAYER_INTERPOLATION_DELAY_MS = 100;
+const MAX_PLAYER_EXTRAPOLATION_MS = 45;
+const MAX_PLAYER_INTERPOLATION_SPEED = 260;
+const SNAPSHOT_HISTORY_MS = 850;
+const playerSnapshotHistory = new Map<string, PlayerSnapshot[]>();
+let snapshotPhaseKey = '';
+
+function capturePlayerSnapshots(state: GameState, localId: string): void {
+  const now = performance.now();
+  const phaseKey = `${state.phase}:${state.round}`;
+  if (phaseKey !== snapshotPhaseKey) {
+    playerSnapshotHistory.clear();
+    snapshotPhaseKey = phaseKey;
+  }
+
+  const present = new Set<string>();
+  for (const [id, player] of Object.entries(state.players ?? {})) {
+    present.add(id);
+    let history = playerSnapshotHistory.get(id) ?? [];
+    const sample: PlayerSnapshot = {
+      t: now,
+      frame: state.frame ?? 0,
+      x: player.x,
+      y: player.y,
+      aim: player.aim,
+      deadFrames: player.deadFrames,
+      eliminated: !!player.eliminated,
+      inPlane: !!player.inPlane,
+      parachuting: !!player.parachuting,
+    };
+    const previous = history[history.length - 1];
+    if (previous) {
+      const distance = Math.hypot(sample.x - previous.x, sample.y - previous.y);
+      const discontinuity = distance > 210
+        || sample.eliminated !== previous.eliminated
+        || (sample.deadFrames > 0) !== (previous.deadFrames > 0)
+        || sample.inPlane !== previous.inPlane
+        || sample.parachuting !== previous.parachuting;
+      if (discontinuity) history = [];
+    }
+
+    const last = history[history.length - 1];
+    if (last && sample.frame === last.frame) {
+      // Replace duplicate frame reports, rather than introducing fake zero-time segments.
+      history[history.length - 1] = sample;
+    } else {
+      history.push(sample);
+    }
+    while (history.length > 2 && (history.length > 8 || now - history[0].t > SNAPSHOT_HISTORY_MS)) history.shift();
+    playerSnapshotHistory.set(id, history);
+  }
+
+  for (const id of Array.from(playerSnapshotHistory.keys())) {
+    if (!present.has(id)) playerSnapshotHistory.delete(id);
+  }
+}
+
+function interpolateAngle(a: number, b: number, amount: number): number {
+  const tau = Math.PI * 2;
+  const delta = ((b - a + Math.PI * 3) % tau) - Math.PI;
+  return a + delta * amount;
+}
+
+function samplePlayerSnapshot(history: PlayerSnapshot[], renderAt: number, maxExtraMs = MAX_PLAYER_EXTRAPOLATION_MS): Pick<PlayerSnapshot, 'x' | 'y' | 'aim'> | null {
+  if (history.length === 0) return null;
+  if (history.length === 1 || renderAt <= history[0].t) return history[0];
+
+  for (let i = 1; i < history.length; i += 1) {
+    const after = history[i];
+    if (renderAt <= after.t) {
+      const before = history[i - 1];
+      const span = Math.max(1, after.t - before.t);
+      const amount = Math.max(0, Math.min(1, (renderAt - before.t) / span));
+      return {
+        x: before.x + (after.x - before.x) * amount,
+        y: before.y + (after.y - before.y) * amount,
+        aim: interpolateAngle(before.aim, after.aim, amount),
+      };
+    }
+  }
+
+  const last = history[history.length - 1];
+  const previous = history[history.length - 2];
+  const extraMs = Math.min(maxExtraMs, Math.max(0, renderAt - last.t));
+  const spanMs = Math.max(1, last.t - previous.t);
+  let vx = (last.x - previous.x) * 1000 / spanMs;
+  let vy = (last.y - previous.y) * 1000 / spanMs;
+  const speed = Math.hypot(vx, vy);
+  if (speed > MAX_PLAYER_INTERPOLATION_SPEED) {
+    vx *= MAX_PLAYER_INTERPOLATION_SPEED / speed;
+    vy *= MAX_PLAYER_INTERPOLATION_SPEED / speed;
+  }
+  return { x: last.x + vx * extraMs / 1000, y: last.y + vy * extraMs / 1000, aim: last.aim };
+}
+
+function makeInterpolatedRenderState(state: GameState, localId: string, now: number): GameState {
+  const remoteRenderAt = now - PLAYER_INTERPOLATION_DELAY_MS;
+  let renderPlayers: Record<string, Player> | null = null;
+  for (const [id, player] of Object.entries(state.players ?? {})) {
+    const history = playerSnapshotHistory.get(id);
+    if (!history || history.length === 0) continue;
+    // Do not add the remote interpolation delay to the locally predicted avatar.
+    // A short capped extrapolation bridges the time between local simulation ticks.
+    const local = id === localId;
+    const sample = samplePlayerSnapshot(history, local ? now : remoteRenderAt, local ? 24 : MAX_PLAYER_EXTRAPOLATION_MS);
+    if (!sample) continue;
+    if (!renderPlayers) renderPlayers = { ...state.players };
+    renderPlayers[id] = { ...player, x: sample.x, y: sample.y, aim: sample.aim };
+  }
+  return renderPlayers ? { ...state, players: renderPlayers } : state;
+}
+
+type WorldViewport = { minX: number; maxX: number; minY: number; maxY: number };
+function makeWorldViewport(camX: number, camY: number, width: number, height: number, zoom: number): WorldViewport {
+  return { minX: camX - width / (2 * zoom), maxX: camX + width / (2 * zoom), minY: camY - height / (2 * zoom), maxY: camY + height / (2 * zoom) };
+}
+function isWorldRectVisible(view: WorldViewport, x: number, y: number, w: number, h: number, padding = 0): boolean {
+  return x + w + padding >= view.minX && x - padding <= view.maxX && y + h + padding >= view.minY && y - padding <= view.maxY;
+}
+function isWorldPointVisible(view: WorldViewport, x: number, y: number, padding = 0): boolean {
+  return x + padding >= view.minX && x - padding <= view.maxX && y + padding >= view.minY && y - padding <= view.maxY;
+}
+function isObstacleVisible(view: WorldViewport, obstacle: Obstacle): boolean {
+  const rectangular = ['building', 'house', 'warehouse', 'tower', 'ruins', 'farm', 'lake', 'crate'].includes(obstacle.kind) || (obstacle.w !== undefined && obstacle.h !== undefined);
+  if (rectangular) return isWorldRectVisible(view, obstacle.x, obstacle.y, obstacle.w ?? 60, obstacle.h ?? 60, 36);
+  return isWorldPointVisible(view, obstacle.x, obstacle.y, (obstacle.r ?? 24) + 24);
+}
+
+let renderLoopStarted = false;
+
 type MuzzleFlash = { x: number; y: number; angle: number; life: number; maxLife: number };
 type MuzzleObservation = { slot: number; type: string | null; ammo: number | null; dead: boolean; inPlane: boolean; parachuting: boolean };
 const muzzleFlashes: MuzzleFlash[] = [];
@@ -460,14 +606,16 @@ function updateGameAudio(state: GameState, localId: string): void {
   }
 }
 
-function sampleRuntimeTelemetry(game: { inspect?: () => unknown }): void {
+function sampleRuntimeTelemetry(game: { inspect?: () => unknown }, countRenderedFrame = true): void {
   const now = performance.now();
-  fpsFramesSinceSample += 1;
-  const fpsElapsed = now - fpsSampleStartedAt;
-  if (fpsElapsed >= 500) {
-    displayedFps = Math.round((fpsFramesSinceSample * 1000) / Math.max(1, fpsElapsed));
-    fpsFramesSinceSample = 0;
-    fpsSampleStartedAt = now;
+  if (countRenderedFrame) {
+    fpsFramesSinceSample += 1;
+    const fpsElapsed = now - fpsSampleStartedAt;
+    if (fpsElapsed >= 500) {
+      displayedFps = Math.round((fpsFramesSinceSample * 1000) / Math.max(1, fpsElapsed));
+      fpsFramesSinceSample = 0;
+      fpsSampleStartedAt = now;
+    }
   }
 
   // The SDK documents report.pingMs as the room round-trip time; it is null until sampled.
@@ -747,7 +895,9 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
   c.restore();
   traceLandShape(c); c.fillStyle = '#70b957'; c.fill();
   c.save(); traceLandShape(c); c.clip();
+  const groundView = makeWorldViewport(camX, camY, width, height, zoom);
   for (const biome of state.biomes ?? []) {
+    if (!isWorldRectVisible(groundView, biome.x - biome.rx, biome.y - biome.ry, biome.rx * 2, biome.ry * 2, 24)) continue;
     const palette = biomePalette(biome.kind);
     c.save(); c.translate(biome.x, biome.y); c.rotate(biome.rotation); c.fillStyle = palette.ground;
     c.beginPath(); c.ellipse(0, 0, biome.rx, biome.ry, 0, 0, Math.PI * 2); c.fill();
@@ -778,6 +928,8 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
   }
   c.save(); c.strokeStyle = 'rgba(205,187,131,.57)'; c.lineWidth = 42; c.lineCap = 'round'; c.lineJoin = 'round';
   for (const road of state.roads ?? []) {
+    const roadMinX = Math.min(road.x1, road.x2); const roadMinY = Math.min(road.y1, road.y2);
+    if (!isWorldRectVisible(groundView, roadMinX, roadMinY, Math.abs(road.x2 - road.x1), Math.abs(road.y2 - road.y1), road.width + Math.hypot(road.x2 - road.x1, road.y2 - road.y1) * 0.1 + 30)) continue;
     c.lineWidth = road.width; c.beginPath(); c.moveTo(road.x1, road.y1); c.lineTo((road.x1 + road.x2) / 2 + (road.y2 - road.y1) * 0.09, (road.y1 + road.y2) / 2 + (road.x1 - road.x2) * 0.09); c.lineTo(road.x2, road.y2); c.stroke();
     c.strokeStyle = 'rgba(244,232,187,.24)'; c.lineWidth = 2; c.beginPath(); c.moveTo(road.x1, road.y1); c.lineTo(road.x2, road.y2); c.stroke(); c.strokeStyle = 'rgba(205,187,131,.57)';
   }
@@ -1525,6 +1677,7 @@ function draw(state: GameState, playerId: string): void {
   const camX = cameraPlayer?.x ?? WORLD_W / 2;
   const camY = cameraPlayer?.y ?? WORLD_H / 2;
   const zoom = width < 520 ? 0.85 : 1;
+  const viewport = makeWorldViewport(camX, camY, width, height, zoom);
 
   ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx!.clearRect(0, 0, width, height);
@@ -1533,19 +1686,29 @@ function draw(state: GameState, playerId: string): void {
   ctx!.scale(zoom, zoom);
   drawGround(ctx!, state, camX, camY, width, height, zoom);
   drawStorm(ctx!, state.storm);
-  drawDynamicEvent(ctx!, state);
-  for (const obstacle of state.obstacles ?? []) { drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle); }
-  for (const piece of state.debris ?? []) drawDebris(ctx!, piece);
-  for (const chest of state.chests ?? []) drawChest(ctx!, chest);
-  for (const item of state.loot ?? []) drawLoot(ctx!, item, state.frame ?? 0);
-  for (const wall of state.walls ?? []) drawWall(ctx!, wall);
-  for (const bullet of state.bullets ?? []) drawBullet(ctx!, bullet);
-  for (const explosion of state.explosions ?? []) drawExplosion(ctx!, explosion);
-  if (state.plane?.active) drawPlane(ctx!, state.plane);
+  const event = state.dynamicEvent;
+  if (event) {
+    const eventMinX = Math.min(event.x, event.endX ?? event.x) - event.radius - 560;
+    const eventMinY = Math.min(event.y, event.endY ?? event.y) - event.radius - 560;
+    const eventMaxX = Math.max(event.x, event.endX ?? event.x) + event.radius + 560;
+    const eventMaxY = Math.max(event.y, event.endY ?? event.y) + event.radius + 560;
+    if (isWorldRectVisible(viewport, eventMinX, eventMinY, eventMaxX - eventMinX, eventMaxY - eventMinY)) drawDynamicEvent(ctx!, state);
+  }
+  for (const obstacle of state.obstacles ?? []) {
+    if (!isObstacleVisible(viewport, obstacle)) continue;
+    drawObstacle(ctx!, obstacle); drawObstacleHealthBar(ctx!, obstacle);
+  }
+  for (const piece of state.debris ?? []) if (isWorldPointVisible(viewport, piece.x, piece.y, piece.size + 8)) drawDebris(ctx!, piece);
+  for (const chest of state.chests ?? []) if (isWorldPointVisible(viewport, chest.x, chest.y, 28)) drawChest(ctx!, chest);
+  for (const item of state.loot ?? []) if (isWorldPointVisible(viewport, item.x, item.y, 20)) drawLoot(ctx!, item, state.frame ?? 0);
+  for (const wall of state.walls ?? []) if (isWorldRectVisible(viewport, wall.x, wall.y, wall.w, wall.h + 18, 4)) drawWall(ctx!, wall);
+  for (const bullet of state.bullets ?? []) if (isWorldPointVisible(viewport, bullet.x, bullet.y, Math.max(28, Math.hypot(bullet.vx, bullet.vy)))) drawBullet(ctx!, bullet);
+  for (const explosion of state.explosions ?? []) if (isWorldPointVisible(viewport, explosion.x, explosion.y, explosion.radius + 8)) drawExplosion(ctx!, explosion);
+  if (state.plane?.active && isWorldPointVisible(viewport, state.plane.x, state.plane.y, 60)) drawPlane(ctx!, state.plane);
   const sortedPlayers = Object.values(state.players ?? {}).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  for (const other of sortedPlayers) drawPlayer(ctx!, other, playerId);
+  for (const other of sortedPlayers) if (isWorldPointVisible(viewport, other.x, other.y, 52)) drawPlayer(ctx!, other, playerId);
   if (buildModeActive && state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0 && !player.inPlane && !player.parachuting) drawBuildPreview(ctx!, state, player, width, height, camX, camY, zoom);
-  for (const flash of muzzleFlashes) drawMuzzleFlash(ctx!, flash);
+  for (const flash of muzzleFlashes) if (isWorldPointVisible(viewport, flash.x, flash.y, 48)) drawMuzzleFlash(ctx!, flash);
   ctx!.restore();
 
   drawMinimap(ctx!, state, playerId, width);
@@ -1743,18 +1906,36 @@ async function showServerMenu(fromStart: boolean): Promise<void> {
   await refreshServerList();
 }
 
+function renderAnimationFrame(): void {
+  const now = performance.now();
+  const game = currentGame;
+  const state = latestGameState;
+  const menuOpen = !!serverMenu && !serverMenu.hidden;
+  if (game && state) {
+    sampleRuntimeTelemetry(game, !menuOpen);
+    if (!menuOpen) {
+      const renderState = makeInterpolatedRenderState(state, game.player, now);
+      draw(renderState, game.player);
+    }
+  }
+  requestAnimationFrame(renderAnimationFrame);
+}
+
 async function startGame(): Promise<void> {
   if (currentGame) return;
   currentGame = await playInWorker({ input: getInput });
   if (menuToggleButton) menuToggleButton.hidden = false;
   setMenuVisibility(false);
+  if (!renderLoopStarted) {
+    renderLoopStarted = true;
+    requestAnimationFrame(renderAnimationFrame);
+  }
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
     latestGameState = merged;
-    sampleRuntimeTelemetry(currentGame!);
+    capturePlayerSnapshots(merged, currentGame!.player);
     updateGameAudio(merged, currentGame!.player);
     updateMuzzleFlashes(merged);
-    draw(merged, currentGame!.player);
   });
 }
 
