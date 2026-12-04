@@ -44,14 +44,22 @@ type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number;
 type BuildingSize = 'small' | 'medium' | 'large' | 'giant';
 type BuildingStyle = 'residential' | 'warehouse' | 'mansion' | 'hangar' | 'bunker';
 type Rect = { x: number; y: number; w: number; h: number };
-type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: BuildingSize; buildingStyle?: BuildingStyle; hp?: number; maxHp?: number };
+type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'cactus' | 'bush' | 'warehouse' | 'tower' | 'ruins' | 'lake' | 'farm' | 'crate'; x: number; y: number; w?: number; h?: number; r?: number; biome?: BiomeKind; buildingSize?: BuildingSize; buildingStyle?: BuildingStyle; hp?: number; maxHp?: number; partHp?: number[]; partMaxHp?: number[]; destroyedParts?: number[] };
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number };
-type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
+type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
+type LootRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
+type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; rarity?: LootRarity; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number };
 type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' };
-type DynamicEventKind = 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall';
+type DynamicEventKind = 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog';
 type DynamicEvent = { id: string; kind: DynamicEventKind; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
+type POIKind = 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield';
+type PointOfInterest = { id: string; name: string; kind: POIKind; x: number; y: number; radius: number };
+type VehicleKind = 'car' | 'truck' | 'bus' | 'boat';
+type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[] };
+type NPCKind = 'guard' | 'scout' | 'merchant';
+type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type Player = {
   id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
@@ -61,13 +69,16 @@ type Player = {
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
   prevBuild: boolean; prevBuildConfirm: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number;
-  wood: number; weapons: (WeaponStack | null)[]; activeSlot: number;
+  wood: number; weapons: (WeaponStack | null)[]; activeSlot: number; vehicleId: string | null;
   cooldown: number; reloadFrames: number; reloading: boolean;
 };
 
 type FortmoddState = {
   players: Record<string, Player>;
   winsById: Record<string, number>;
+  pois: PointOfInterest[];
+  vehicles: Vehicle[];
+  npcs: NPC[];
   obstacles: Obstacle[];
   biomes: BiomeRegion[];
   roads: RoadSegment[];
@@ -77,6 +88,7 @@ type FortmoddState = {
   bullets: Bullet[];
   explosions: Explosion[];
   debris: Debris[];
+  fallenTrees: FallenTree[];
   dynamicEvent: DynamicEvent | null;
   nextDynamicEventFrame: number;
   storm: { x: number; y: number; radius: number };
@@ -135,6 +147,18 @@ function pushObstacle(obstacles: Obstacle[], obstacle: Obstacle): void {
     obstacle.maxHp = maxHp;
     obstacle.hp = maxHp;
   }
+  if (obstacle.kind === 'building') {
+    const components = buildingWallComponents(obstacle);
+    const partCount = components.length ? Math.max(...components.map((part) => part.index)) + 1 : 0;
+    obstacle.destroyedParts = [];
+    obstacle.partMaxHp = Array.from({ length: partCount }, (_, index) => {
+      const component = components.find((part) => part.index === index);
+      if (!component) return 0;
+      const base = obstacle.maxHp ?? maxHp;
+      return Math.max(index < 5 ? 58 : 34, Math.round(base * (index < 5 ? 0.23 : 0.12)));
+    });
+    obstacle.partHp = [...obstacle.partMaxHp];
+  }
   obstacles.push(obstacle);
 }
 
@@ -144,7 +168,7 @@ function circleTouchesRect(x: number, y: number, radius: number, rect: { x: numb
   return distanceSquared(x, y, closestX, closestY) < radius * radius;
 }
 
-function buildingWallRects(building: Obstacle): Rect[] {
+function buildingWallComponents(building: Obstacle): Array<{ rect: Rect; index: number }> {
   const x = building.x;
   const y = building.y;
   const w = building.w ?? 140;
@@ -166,7 +190,6 @@ function buildingWallRects(building: Obstacle): Rect[] {
       { x: x + t, y: dividerY, w: Math.max(0, w / 2 - corridorHalf - t), h: t },
       { x: centerX + corridorHalf, y: dividerY, w: Math.max(0, w / 2 - corridorHalf - t), h: t },
     );
-    // Side rooms have door gaps, while the center remains a corridor from the entrance.
     for (const fraction of [0.31, 0.69]) {
       const wallX = x + w * fraction;
       const doorY = y + h * 0.33;
@@ -192,7 +215,13 @@ function buildingWallRects(building: Obstacle): Rect[] {
       { x: x + w * 0.70, y: innerY, w: Math.max(0, w * 0.30 - t), h: t },
     );
   }
-  return walls.filter((wall) => wall.w > 1 && wall.h > 1);
+  const destroyed = new Set(building.destroyedParts ?? []);
+  return walls.map((rect, index) => ({ rect, index }))
+    .filter(({ rect, index }) => rect.w > 1 && rect.h > 1 && !destroyed.has(index));
+}
+
+function buildingWallRects(building: Obstacle): Rect[] {
+  return buildingWallComponents(building).map((component) => component.rect);
 }
 
 function obstacleBlocksPoint(obstacle: Obstacle, x: number, y: number, radius: number): boolean {
@@ -401,7 +430,7 @@ function overlapsRect(a: Rect, b: Rect, padding = 0): boolean {
   return a.x < b.x + b.w + padding && a.x + a.w + padding > b.x && a.y < b.y + b.h + padding && a.y + a.h + padding > b.y;
 }
 
-function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: BiomeRegion[]; roads: RoadSegment[] } {
+function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: BiomeRegion[]; roads: RoadSegment[]; pois: PointOfInterest[] } {
   const biomes = generateBiomes(ctx);
   const obstacles: Obstacle[] = [];
   const chests: Chest[] = [];
@@ -440,8 +469,8 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: 
 
   // Random settlements: each round receives different locations, sizes, layouts and routes.
   const settlements: Array<{ x: number; y: number; name: string }> = [];
-  const settlementNames = ['Sunset Market', 'Frostline', 'Mossy Hollow', 'Dry Creek', 'Bluewater', 'Old Quarry', 'Cedar Crossing', 'Snowcap Depot'];
-  for (let i = 0; i < 7; i += 1) {
+  const settlementNames = ['Sunset Market', 'Frostline', 'Mossy Hollow', 'Dry Creek', 'Bluewater Harbor', 'Old Quarry', 'Cedar Crossing', 'Windmill Airfield'];
+  for (let i = 0; i < 8; i += 1) {
     let center: { x: number; y: number } | null = null;
     for (let attempt = 0; attempt < 50 && !center; attempt += 1) {
       const candidate = { x: minX + ctx.rng() * (maxX - minX), y: minY + ctx.rng() * (maxY - minY) };
@@ -456,6 +485,9 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: 
       if (settlements.every((existing) => distanceSquared(existing.x, existing.y, point.x, point.y) > 520 * 520)) settlements.push({ ...point, name: `Outpost ${settlements.length + 1}` });
     }
   }
+
+  const poiKinds: POIKind[] = ['market', 'snow_town', 'forest_village', 'desert_outpost', 'harbor', 'quarry', 'research_site', 'airfield'];
+  const pois: PointOfInterest[] = settlements.map((settlement, index) => ({ id: `poi_${index + 1}`, name: settlement.name, kind: poiKinds[index % poiKinds.length], x: settlement.x, y: settlement.y, radius: 250 + index % 3 * 35 }));
 
   for (let index = 0; index < settlements.length; index += 1) {
     const settlement = settlements[index];
@@ -564,7 +596,227 @@ function createMap(ctx: any): { obstacles: Obstacle[]; chests: Chest[]; biomes: 
     }
   }
 
-  return { obstacles, chests, biomes, roads };
+  return { obstacles, chests, biomes, roads, pois };
+}
+
+function generateVehicles(ctx: any, obstacles: Obstacle[], pois: PointOfInterest[]): Vehicle[] {
+  const vehicles: Vehicle[] = [];
+  const specs: Array<{ kind: VehicleKind; count: number }> = [
+    { kind: 'car', count: 8 }, { kind: 'truck', count: 4 }, { kind: 'bus', count: 2 }, { kind: 'boat', count: 3 },
+  ];
+  let serial = 1;
+  for (const spec of specs) {
+    for (let n = 0; n < spec.count; n += 1) {
+      let point = { x: WORLD_W / 2, y: WORLD_H / 2 };
+      let found = false;
+      for (let attempt = 0; attempt < 70 && !found; attempt += 1) {
+        if (spec.kind === 'boat') {
+          const side = Math.floor(ctx.rng() * 4);
+          const pad = 45 + ctx.rng() * 100;
+          point = side === 0 ? { x: 80 + ctx.rng() * (WORLD_W - 160), y: pad }
+            : side === 1 ? { x: 80 + ctx.rng() * (WORLD_W - 160), y: WORLD_H - pad }
+            : side === 2 ? { x: pad, y: 80 + ctx.rng() * (WORLD_H - 160) }
+            : { x: WORLD_W - pad, y: 80 + ctx.rng() * (WORLD_H - 160) };
+          found = vehicles.every((v) => distanceSquared(v.x, v.y, point.x, point.y) > 140 * 140);
+        } else {
+          const poi = pois[Math.floor(ctx.rng() * Math.max(1, pois.length))];
+          const cx = poi?.x ?? WORLD_W / 2; const cy = poi?.y ?? WORLD_H / 2;
+          point = { x: clamp(cx + (ctx.rng() - 0.5) * 420, LAND_MARGIN + 60, WORLD_W - LAND_MARGIN - 60), y: clamp(cy + (ctx.rng() - 0.5) * 420, LAND_MARGIN + 60, WORLD_H - LAND_MARGIN - 60) };
+          const radius = spec.kind === 'bus' ? 31 : spec.kind === 'truck' ? 27 : 23;
+          found = !obstacles.some((o) => obstacleBlocksPoint(o, point.x, point.y, radius)) && vehicles.every((v) => distanceSquared(v.x, v.y, point.x, point.y) > 105 * 105);
+        }
+      }
+      if (!found) continue;
+      const maxHp = spec.kind === 'bus' ? 320 : spec.kind === 'truck' ? 250 : spec.kind === 'boat' ? 180 : 190;
+      vehicles.push({ id: `vehicle_${serial++}`, kind: spec.kind, x: point.x, y: point.y, angle: ctx.rng() * TWO_PI, hp: maxHp, maxHp, fuel: 1000, maxFuel: 1000, driverId: null, passengers: [] });
+    }
+  }
+  return vehicles;
+}
+
+function generateNpcs(ctx: any, obstacles: Obstacle[], pois: PointOfInterest[]): NPC[] {
+  const npcs: NPC[] = [];
+  const roles: NPCKind[] = ['merchant', 'guard', 'guard', 'scout', 'scout', 'guard', 'merchant', 'scout', 'guard', 'scout', 'merchant', 'scout'];
+  const names = ['Milo', 'Ranger', 'Pip', 'Nora', 'Sage', 'Tess', 'Juniper', 'Rook', 'Clover', 'Ash', 'Marlow', 'Finn'];
+  for (let i = 0; i < roles.length; i += 1) {
+    const poi = pois[i % Math.max(1, pois.length)];
+    const homeX = poi?.x ?? WORLD_W / 2; const homeY = poi?.y ?? WORLD_H / 2;
+    let point = { x: homeX, y: homeY };
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const angle = ctx.rng() * TWO_PI; const distance = roles[i] === 'merchant' ? 80 + ctx.rng() * 65 : 100 + ctx.rng() * 150;
+      const candidate = { x: clamp(homeX + Math.cos(angle) * distance, LAND_MARGIN + 32, WORLD_W - LAND_MARGIN - 32), y: clamp(homeY + Math.sin(angle) * distance, LAND_MARGIN + 32, WORLD_H - LAND_MARGIN - 32) };
+      if (!obstacles.some((o) => obstacleBlocksPoint(o, candidate.x, candidate.y, 12))) { point = candidate; break; }
+    }
+    const maxHealth = roles[i] === 'guard' ? 100 : roles[i] === 'merchant' ? 65 : 45;
+    npcs.push({ id: `npc_${i + 1}`, name: names[i], kind: roles[i], x: point.x, y: point.y, homeX, homeY, angle: 0, health: maxHealth, maxHealth, nextMoveFrame: 60 + Math.floor(ctx.rng() * 90), moveAngle: ctx.rng() * TWO_PI, attackCooldown: 0, alertUntil: 0 });
+  }
+  return npcs;
+}
+
+function vehicleRadius(vehicle: Vehicle): number { return vehicle.kind === 'bus' ? 30 : vehicle.kind === 'truck' ? 26 : vehicle.kind === 'boat' ? 25 : 22; }
+function vehicleSeats(vehicle: Vehicle): number { return vehicle.kind === 'bus' ? 5 : vehicle.kind === 'truck' ? 3 : vehicle.kind === 'car' ? 2 : 4; }
+function findVehicle(state: FortmoddState, id: string | null): Vehicle | undefined { return id ? state.vehicles.find((vehicle) => vehicle.id === id) : undefined; }
+
+function vehiclePositionBlocked(state: FortmoddState, vehicle: Vehicle, x: number, y: number): boolean {
+  const radius = vehicleRadius(vehicle);
+  if (x < radius + 8 || y < radius + 8 || x > WORLD_W - radius - 8 || y > WORLD_H - radius - 8) return true;
+  if (vehicle.kind !== 'boat' && (x < LAND_MARGIN + radius || y < LAND_MARGIN + radius || x > WORLD_W - LAND_MARGIN - radius || y > WORLD_H - LAND_MARGIN - radius)) return true;
+  for (const obstacle of state.obstacles) {
+    if (obstacle.kind === 'lake' && vehicle.kind === 'boat') continue;
+    if (vehicle.kind === 'boat' && (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus' || obstacle.kind === 'bush' || obstacle.kind === 'farm' || obstacle.kind === 'crate')) continue;
+    if (obstacleBlocksPoint(obstacle, x, y, radius)) return true;
+  }
+  for (const wall of state.walls) if (circleTouchesRect(x, y, radius, wall)) return true;
+  for (const other of state.vehicles) if (other.id !== vehicle.id && distanceSquared(x, y, other.x, other.y) < (radius + vehicleRadius(other)) ** 2) return true;
+  for (const player of Object.values(state.players)) {
+    if (vehicle.passengers.includes(player.id) || vehicle.driverId === player.id || player.vehicleId) continue;
+    if (player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting) continue;
+    if (distanceSquared(x, y, player.x, player.y) < (radius + PLAYER_R) ** 2) return true;
+  }
+  return false;
+}
+
+function updateVehicles(state: FortmoddState, playerIds: string[]): void {
+  for (const vehicle of state.vehicles) {
+    if (vehicle.driverId) {
+      const driver = state.players[vehicle.driverId];
+      if (!driver || driver.eliminated || driver.deadFrames > 0 || driver.inPlane || driver.parachuting) {
+        if (driver) driver.vehicleId = null;
+        vehicle.driverId = vehicle.passengers.shift() ?? null;
+        if (vehicle.driverId && state.players[vehicle.driverId]) state.players[vehicle.driverId].vehicleId = vehicle.id;
+      }
+    }
+    const driver = vehicle.driverId ? state.players[vehicle.driverId] : undefined;
+    if (driver && vehicle.fuel > 0) {
+      const length = Math.hypot(driver.moveX, driver.moveY);
+      if (length > 0.05) {
+        const speed = vehicle.kind === 'bus' ? 7.1 : vehicle.kind === 'truck' ? 9.2 : vehicle.kind === 'boat' ? 10.4 : 12.4;
+        const dx = driver.moveX / Math.max(1, length) * speed;
+        const dy = driver.moveY / Math.max(1, length) * speed;
+        vehicle.angle = Math.atan2(dy, dx);
+        const nextX = vehicle.x + dx;
+        if (!vehiclePositionBlocked(state, vehicle, nextX, vehicle.y)) vehicle.x = nextX;
+        const nextY = vehicle.y + dy;
+        if (!vehiclePositionBlocked(state, vehicle, vehicle.x, nextY)) vehicle.y = nextY;
+        vehicle.fuel = Math.max(0, vehicle.fuel - (vehicle.kind === 'boat' ? 0.85 : 0.65));
+      }
+    }
+    if (driver) { driver.x = vehicle.x; driver.y = vehicle.y; driver.aim = vehicle.angle; }
+    for (let i = vehicle.passengers.length - 1; i >= 0; i -= 1) {
+      const passenger = state.players[vehicle.passengers[i]];
+      if (!passenger || passenger.eliminated || passenger.deadFrames > 0) { vehicle.passengers.splice(i, 1); continue; }
+      const seatAngle = vehicle.angle + Math.PI / 2 + (i % 2 ? Math.PI : 0);
+      passenger.x = vehicle.x + Math.cos(seatAngle) * 9;
+      passenger.y = vehicle.y + Math.sin(seatAngle) * 9;
+    }
+    if (!vehicle.driverId && vehicle.passengers.length) {
+      vehicle.driverId = vehicle.passengers.shift()!;
+      const replacement = state.players[vehicle.driverId];
+      if (replacement) { replacement.vehicleId = vehicle.id; replacement.x = vehicle.x; replacement.y = vehicle.y; }
+    }
+  }
+}
+
+function tryVehicleInteraction(state: FortmoddState, player: Player): boolean {
+  const occupied = findVehicle(state, player.vehicleId);
+  if (occupied) {
+    if (occupied.driverId === player.id) {
+      if (occupied.passengers.length) {
+        const nextDriver = occupied.passengers.shift()!;
+        occupied.driverId = nextDriver;
+        if (state.players[nextDriver]) state.players[nextDriver].vehicleId = occupied.id;
+      } else occupied.driverId = null;
+    } else occupied.passengers = occupied.passengers.filter((id) => id !== player.id);
+    player.vehicleId = null;
+    let exited = false;
+    for (let step = 0; step < 8 && !exited; step += 1) {
+      const angle = occupied.angle + Math.PI + step * Math.PI / 4;
+      const x = clamp(occupied.x + Math.cos(angle) * 46, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R);
+      const y = clamp(occupied.y + Math.sin(angle) * 46, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R);
+      if (!positionBlocked(state, x, y, PLAYER_R, player.id)) { player.x = x; player.y = y; exited = true; }
+    }
+    if (!exited) { player.x = occupied.x; player.y = occupied.y; }
+    return true;
+  }
+  let nearest: Vehicle | undefined;
+  let nearestD = 64 * 64;
+  for (const vehicle of state.vehicles) {
+    const d = distanceSquared(player.x, player.y, vehicle.x, vehicle.y);
+    if (d < nearestD) { nearest = vehicle; nearestD = d; }
+  }
+  if (!nearest) return false;
+  if (!nearest.driverId) nearest.driverId = player.id;
+  else if (nearest.passengers.length + 1 < vehicleSeats(nearest) && !nearest.passengers.includes(player.id)) nearest.passengers.push(player.id);
+  else return false;
+  player.vehicleId = nearest.id;
+  player.x = nearest.x; player.y = nearest.y;
+  player.inPlane = false; player.parachuting = false;
+  return true;
+}
+
+function tryMerchantInteraction(state: FortmoddState, player: Player): boolean {
+  let merchant: NPC | undefined;
+  let nearestD = 54 * 54;
+  for (const npc of state.npcs) {
+    if (npc.kind !== 'merchant') continue;
+    const d = distanceSquared(player.x, player.y, npc.x, npc.y);
+    if (d < nearestD) { merchant = npc; nearestD = d; }
+  }
+  if (!merchant || player.coins < 10) return false;
+  player.coins -= 10;
+  player.health = Math.min(100, player.health + 35);
+  player.shield = Math.min(100, player.shield + 25);
+  return true;
+}
+
+function updateNPCs(state: FortmoddState, ctx: any, playerIds: string[]): void {
+  for (let index = 0; index < state.npcs.length; index += 1) {
+    const npc = state.npcs[index];
+    if (npc.health <= 0 || npc.kind === 'merchant' || (ctx.frame + index) % 3 !== 0) continue;
+    let nearest: Player | undefined;
+    let nearestDist = Number.POSITIVE_INFINITY;
+    for (const id of playerIds) {
+      const player = state.players[id];
+      if (!player || player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting || player.vehicleId) continue;
+      const d = distanceSquared(player.x, player.y, npc.x, npc.y);
+      if (d < nearestDist) { nearest = player; nearestDist = d; }
+    }
+    let moveX = 0; let moveY = 0;
+    if (npc.kind === 'guard' && nearest && nearestDist < 240 * 240) {
+      const dx = nearest.x - npc.x; const dy = nearest.y - npc.y; const dist = Math.max(1, Math.sqrt(nearestDist));
+      npc.angle = Math.atan2(dy, dx); npc.alertUntil = ctx.frame + 90;
+      if (dist > 54) { moveX = dx / dist; moveY = dy / dist; }
+      if (dist < 48 && npc.attackCooldown <= 0) { damagePlayer(state, nearest, 5); npc.attackCooldown = 40; }
+    } else {
+      if (nearest && npc.kind === 'scout' && nearestDist < 180 * 180) {
+        const dx = npc.x - nearest.x; const dy = npc.y - nearest.y; const dist = Math.max(1, Math.sqrt(nearestDist));
+        moveX = dx / dist; moveY = dy / dist; npc.angle = Math.atan2(moveY, moveX);
+      } else if (state.roundFrame >= STORM_START_FRAME && distanceSquared(npc.x, npc.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
+        const dx = state.storm.x - npc.x; const dy = state.storm.y - npc.y; const dist = Math.max(1, Math.hypot(dx, dy)); moveX = dx / dist; moveY = dy / dist; npc.angle = Math.atan2(moveY, moveX);
+      } else {
+        if (ctx.frame >= npc.nextMoveFrame) { npc.moveAngle += (ctx.rng() - 0.5) * 1.4; npc.nextMoveFrame = ctx.frame + 45 + Math.floor(ctx.rng() * 100); }
+        const homeDistance = distanceSquared(npc.x, npc.y, npc.homeX, npc.homeY);
+        if (homeDistance > 180 * 180) npc.moveAngle = Math.atan2(npc.homeY - npc.y, npc.homeX - npc.x);
+        moveX = Math.cos(npc.moveAngle); moveY = Math.sin(npc.moveAngle);
+        npc.angle = npc.moveAngle;
+      }
+    }
+    if (npc.attackCooldown > 0) npc.attackCooldown -= 1;
+    const speed = npc.kind === 'guard' ? 1.45 : 1.85;
+    const nx = npc.x + moveX * speed; const ny = npc.y + moveY * speed;
+    if (Math.hypot(moveX, moveY) > 0.01 && !positionBlocked(state, nx, ny, 10, `npc_${npc.id}`, playerIds)) { npc.x = nx; npc.y = ny; }
+    else if (Math.hypot(moveX, moveY) > 0.01) npc.moveAngle += Math.PI * 0.63;
+  }
+}
+
+function damageNPC(state: FortmoddState, npc: NPC, amount: number): void {
+  if (npc.health <= 0) return;
+  npc.health = Math.max(0, npc.health - amount);
+  if (npc.health > 0) return;
+  if (npc.kind === 'guard') spawnLoot(state, npc.x, npc.y, 'ammo_box', 28);
+  else if (npc.kind === 'scout') spawnLoot(state, npc.x, npc.y, 'health_pack', 25);
+  else spawnLoot(state, npc.x, npc.y, 'coin', 12);
+  for (let i = 0; i < 3; i += 1) state.debris.push({ id: makeId(state, 'npc_debris'), x: npc.x, y: npc.y, vx: Math.cos(i * 2.1) * 2, vy: Math.sin(i * 2.1) * 2, life: 12, maxLife: 12, color: npc.kind === 'guard' ? '#c9d8a7' : '#e6cfa1', size: 3, angle: i, spin: 0.08 });
 }
 
 function chooseColorIndex(state: FortmoddState, id: string): number {
@@ -638,6 +890,7 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     colorIndex: chooseColorIndex(state, id),
     wood: 50,
     weapons: [{ type: 'pistol', ammo: 12, reserve: 60 }, null, null],
+    vehicleId: null,
     activeSlot: 0,
     cooldown: 0,
     reloadFrames: 0,
@@ -810,16 +1063,21 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.phaseFrame = ctx.frame;
   state.roundFrame = 0;
   state.winnerId = null;
+  for (const player of Object.values(state.players)) player.vehicleId = null;
   const map = createMap(ctx);
-  state.obstacles = map.obstacles;
-  state.biomes = map.biomes;
-  state.roads = map.roads;
-  state.chests = map.chests;
+    state.obstacles = map.obstacles;
+    state.biomes = map.biomes;
+    state.roads = map.roads;
+    state.pois = map.pois;
+    state.vehicles = generateVehicles(ctx, map.obstacles, map.pois);
+    state.npcs = generateNpcs(ctx, map.obstacles, map.pois);
+    state.chests = map.chests;
   state.walls = [];
   state.loot = [];
   state.bullets = [];
   state.explosions = [];
   state.debris = [];
+  state.fallenTrees = [];
   state.dynamicEvent = null;
   state.nextDynamicEventFrame = 900 + Math.floor(ctx.rng() * 600);
   state.nextEntityId = 1;
@@ -864,8 +1122,24 @@ function activeWeapon(player: Player): WeaponStack | null {
   return player.weapons[player.activeSlot] ?? null;
 }
 
+function baseLootRarity(type: Loot['type']): LootRarity {
+  if (type === 'energy_blaster') return 'legendary';
+  if (type === 'sniper' || type === 'minigun' || type === 'launcher') return 'epic';
+  if (type === 'dmr' || type === 'heavy_pistol' || type === 'storm_guard' || type === 'magnet' || type === 'speed_boost' || type === 'grenade') return 'rare';
+  if (type === 'rifle' || type === 'carbine' || type === 'shotgun' || type === 'burst' || type === 'big_shield' || type === 'health_pack' || type === 'medkit') return 'uncommon';
+  return 'common';
+}
+function rollLootRarity(ctx: any, type: Loot['type']): LootRarity {
+  const base = baseLootRarity(type);
+  const ladder: LootRarity[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+  const index = ladder.indexOf(base);
+  // A small randomized upgrade makes otherwise identical chests feel different without overpowering loot.
+  if (index < ladder.length - 1 && ctx.rng() < 0.10) return ladder[index + 1];
+  if (index > 0 && ctx.rng() < 0.045) return ladder[index - 1];
+  return base;
+}
 function spawnLoot(state: FortmoddState, x: number, y: number, type: Loot['type'], amount = 1): void {
-  state.loot.push({ id: makeId(state, 'loot'), x, y, type, amount });
+  state.loot.push({ id: makeId(state, 'loot'), x, y, type, amount, rarity: baseLootRarity(type) });
 }
 
 function findDynamicEventPoint(state: FortmoddState, ctx: any): { x: number; y: number } {
@@ -927,7 +1201,7 @@ function spawnEventLoot(state: FortmoddState, ctx: any, centerX: number, centerY
     const type = randomEventLootType(ctx);
     const amount = type === 'shield' ? 35 : type === 'medkit' ? 45 : type === 'wood' ? 45 : type === 'coin' ? 4 + Math.floor(ctx.rng() * 10) : type === 'ammo_box' ? 60 : type === 'health_pack' ? 60 : type === 'big_shield' ? 50 : type === 'storm_guard' ? 1 : 1;
     const weaponAmmo = isWeaponType(type) ? startingWeaponAmmo(type) : undefined;
-    state.loot.push({ id: makeId(state, 'event_loot'), x, y, type, amount, ...(weaponAmmo ?? {}) });
+    state.loot.push({ id: makeId(state, 'event_loot'), x, y, type, amount, rarity: rollLootRarity(ctx, type), ...(weaponAmmo ?? {}) });
   }
 }
 
@@ -966,11 +1240,24 @@ function startDynamicEvent(state: FortmoddState, ctx: any): void {
     endY = routeEndY;
     lastLootFrame = state.roundFrame - 110;
   } else {
-    const desiredBiome = ctx.rng() < 0.5 ? 'desert' : 'snow';
-    point = findEventPointInBiome(state, ctx, desiredBiome);
-    kind = desiredBiome === 'snow' ? 'snowfall' : 'sandstorm';
-    radius = 760;
-    duration = 760;
+    const weatherRoll = ctx.rng();
+    if (weatherRoll < 0.38) {
+      const desiredBiome = ctx.rng() < 0.5 ? 'desert' : 'snow';
+      point = findEventPointInBiome(state, ctx, desiredBiome);
+      kind = desiredBiome === 'snow' ? 'snowfall' : 'sandstorm';
+      radius = 760;
+      duration = 760;
+    } else if (weatherRoll < 0.70) {
+      kind = 'rain';
+      radius = 980;
+      duration = 720;
+      point = findDynamicEventPoint(state, ctx);
+    } else {
+      kind = 'fog';
+      radius = 720;
+      duration = 640;
+      point = findDynamicEventPoint(state, ctx);
+    }
   }
   state.dynamicEvent = {
     id: makeId(state, 'event'), kind, x: point.x, y: point.y, radius,
@@ -1097,6 +1384,7 @@ function spawnWeaponLoot(state: FortmoddState, x: number, y: number, weapon: Wea
     x, y,
     type: weapon.type,
     amount: 1,
+    rarity: baseLootRarity(weapon.type),
     ammo: weapon.ammo,
     reserve: weapon.reserve,
     ignoredBotId,
@@ -1186,6 +1474,7 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
         y: chest.y + (ctx.rng() - 0.5) * 16,
         type,
         amount,
+        rarity: rollLootRarity(ctx, type),
         ...(weaponAmmo ?? {}),
       };
       // Every chest reward appears on the floor. Players and bots need a separate interaction to collect it.
@@ -1297,6 +1586,14 @@ function damagePlayer(state: FortmoddState, target: Player, amount: number, atta
   target.inPlane = false;
   target.parachuting = false;
   target.parachuteFrames = 0;
+  if (target.vehicleId) {
+    const vehicle = findVehicle(state, target.vehicleId);
+    if (vehicle) {
+      if (vehicle.driverId === target.id) { vehicle.driverId = vehicle.passengers.shift() ?? null; if (vehicle.driverId && state.players[vehicle.driverId]) state.players[vehicle.driverId].vehicleId = vehicle.id; }
+      else vehicle.passengers = vehicle.passengers.filter((id) => id !== target.id);
+    }
+    target.vehicleId = null;
+  }
   target.deaths += 1;
   dropAllWeapons(state, target);
   if (attackerId && attackerId !== target.id) {
@@ -1376,6 +1673,37 @@ function spawnObstacleDebris(state: FortmoddState, obstacle: Obstacle, x: number
   }
 }
 
+function applyBuildingPartDamage(state: FortmoddState, obstacle: Obstacle, amount: number, hitX: number, hitY: number): void {
+  const components = buildingWallComponents(obstacle);
+  if (components.length === 0) {
+    obstacle.hp = 0;
+    applyObstacleDamage(state, obstacle, 1, hitX, hitY);
+    return;
+  }
+  const hit = components.find(({ rect }) => hitX >= rect.x - 2 && hitX <= rect.x + rect.w + 2 && hitY >= rect.y - 2 && hitY <= rect.y + rect.h + 2)
+    ?? [...components].sort((a, b) => distanceSquared(hitX, hitY, a.rect.x + a.rect.w / 2, a.rect.y + a.rect.h / 2) - distanceSquared(hitX, hitY, b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2))[0];
+  if (!obstacle.partMaxHp || !obstacle.partHp) {
+    const count = Math.max(...components.map((item) => item.index)) + 1;
+    const base = obstacle.maxHp ?? obstacleMaxHp(obstacle);
+    obstacle.partMaxHp = Array.from({ length: count }, (_, index) => Math.max(index < 5 ? 58 : 34, Math.round(base * (index < 5 ? 0.23 : 0.12))));
+    obstacle.partHp = [...obstacle.partMaxHp];
+    obstacle.destroyedParts = [];
+  }
+  obstacle.partHp[hit.index] = Math.max(0, (obstacle.partHp[hit.index] ?? obstacle.partMaxHp[hit.index] ?? amount) - amount);
+  if (obstacle.partHp[hit.index] <= 0) {
+    obstacle.destroyedParts ??= [];
+    if (!obstacle.destroyedParts.includes(hit.index)) obstacle.destroyedParts.push(hit.index);
+  }
+  // Overall structural integrity falls more slowly than a single wall part, allowing
+  // openings to be created without instantly deleting the entire building.
+  obstacle.hp = Math.max(0, (obstacle.hp ?? obstacleMaxHp(obstacle)) - Math.max(1, Math.round(amount * 0.42)));
+  const exteriorDestroyed = [0, 1, 2, 3, 4].every((index) => (obstacle.destroyedParts ?? []).includes(index));
+  if (obstacle.hp <= 0 || exteriorDestroyed) {
+    obstacle.hp = 0;
+    applyObstacleDamage(state, obstacle, 1, hitX, hitY);
+  }
+}
+
 function applyObstacleDamage(state: FortmoddState, obstacle: Obstacle, amount: number, hitX = obstacle.x, hitY = obstacle.y): void {
   const maxHp = obstacle.maxHp ?? obstacleMaxHp(obstacle);
   if (maxHp <= 0 || amount <= 0) return;
@@ -1388,6 +1716,11 @@ function applyObstacleDamage(state: FortmoddState, obstacle: Obstacle, amount: n
   if (index < 0) return;
   const destroyed = state.obstacles.splice(index, 1)[0];
   const bounds = obstacleDamageBounds(destroyed);
+  if (destroyed.kind === 'tree') {
+    const radius = destroyed.r ?? 20;
+    const angle = ((destroyed.x * 0.013 + destroyed.y * 0.007) % TWO_PI + TWO_PI) % TWO_PI;
+    state.fallenTrees.push({ id: makeId(state, 'fallen_tree'), x: destroyed.x, y: destroyed.y, angle, length: radius * 3.1, radius: Math.max(7, radius * 0.42), life: 120, maxLife: 120 });
+  }
   const debrisX = clamp(hitX, bounds.x, bounds.x + bounds.w);
   const debrisY = clamp(hitY, bounds.y, bounds.y + bounds.h);
   spawnObstacleDebris(state, destroyed, debrisX, debrisY);
@@ -1419,6 +1752,8 @@ function updateDebris(state: FortmoddState): void {
     piece.life -= 1;
   }
   state.debris = state.debris.filter((piece) => piece.life > 0);
+  for (const tree of state.fallenTrees) tree.life -= 1;
+  state.fallenTrees = state.fallenTrees.filter((tree) => tree.life > 0);
 }
 
 function explodeAt(state: FortmoddState, owner: string, x: number, y: number, radius: number, damage: number, playerIds?: string[]): void {
@@ -1429,6 +1764,14 @@ function explodeAt(state: FortmoddState, owner: string, x: number, y: number, ra
     if (!player || player.eliminated || player.deadFrames > 0 || player.health <= 0) continue;
     const distance = Math.sqrt(distanceSquared(x, y, player.x, player.y));
     if (distance <= radius) damagePlayer(state, player, Math.max(8, Math.round(damage * (1 - distance / radius * 0.52))), owner);
+  }
+  for (const vehicle of state.vehicles) {
+    const distance = Math.sqrt(distanceSquared(x, y, vehicle.x, vehicle.y));
+    if (distance <= radius) vehicle.hp -= Math.max(1, Math.round(damage * (1 - distance / Math.max(1, radius) * 0.5)));
+  }
+  for (const npc of [...state.npcs]) {
+    const distance = Math.sqrt(distanceSquared(x, y, npc.x, npc.y));
+    if (distance <= radius) damageNPC(state, npc, Math.max(1, Math.round(damage * (1 - distance / Math.max(1, radius) * 0.5))));
   }
   for (const wall of state.walls) {
     if (distanceSquared(x, y, wall.x + wall.w / 2, wall.y + wall.h / 2) <= radius * radius) wall.hp -= damage;
@@ -1467,13 +1810,33 @@ function updateBullet(state: FortmoddState, bullet: Bullet, playerIds?: string[]
       return;
     }
   }
+  for (const vehicle of state.vehicles) {
+    const radius = vehicleRadius(vehicle);
+    if (distanceSquared(bullet.x, bullet.y, vehicle.x, vehicle.y) <= (radius + 2) * (radius + 2)) {
+      vehicle.hp -= bullet.damage;
+      bullet.life = 0;
+      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
+      return;
+    }
+  }
   for (const obstacle of state.obstacles) {
     if (bulletHitsObstacle(bullet, obstacle)) {
       if (bullet.explosionRadius) {
         explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
+      } else if (obstacle.kind === 'building') {
+        applyBuildingPartDamage(state, obstacle, bullet.damage, bullet.x, bullet.y);
       } else {
         applyObstacleDamage(state, obstacle, bullet.damage, bullet.x, bullet.y);
       }
+      bullet.life = 0;
+      return;
+    }
+  }
+  for (const npc of [...state.npcs]) {
+    if (npc.health <= 0) continue;
+    if (distanceSquared(bullet.x, bullet.y, npc.x, npc.y) <= 15 * 15) {
+      if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
+      else damageNPC(state, npc, bullet.damage);
       bullet.life = 0;
       return;
     }
@@ -1518,7 +1881,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '24',
+  version: '25',
   // Predict the whole deterministic world so locally fired shots and hits respond immediately.
   predict: 'world',
   tickRate: 20,
@@ -1535,6 +1898,9 @@ export default defineSim({
     return {
       players: {},
       winsById: {},
+      pois: map.pois,
+      vehicles: generateVehicles(ctx, map.obstacles, map.pois),
+      npcs: generateNpcs(ctx, map.obstacles, map.pois),
       obstacles: map.obstacles,
       biomes: map.biomes,
       roads: map.roads,
@@ -1544,6 +1910,7 @@ export default defineSim({
       bullets: [],
       explosions: [],
       debris: [],
+      fallenTrees: [],
       dynamicEvent: null,
       nextDynamicEventFrame: 1200,
       storm: { x: WORLD_W / 2, y: WORLD_H / 2, radius: 3800 },
@@ -1662,6 +2029,8 @@ export default defineSim({
     updatePlane(state);
     updateDynamicEvent(state, ctx);
     updateBotInputs(state, ctx);
+    updateVehicles(state, playerIds);
+    updateNPCs(state, ctx, playerIds);
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
     state.storm.radius = state.roundFrame < ROUND_DURATION_FRAMES
       ? Math.max(170, 3800 - ticksAfterStart * 0.54)
@@ -1752,15 +2121,26 @@ export default defineSim({
       }
 
       // Interactions are processed before movement, so a pressed key works instantly while in range.
-      if (player.pickup && !player.prevPickup) tryPickup(state, player, ctx);
+      if (player.pickup && !player.prevPickup) {
+        if (!tryVehicleInteraction(state, player)) {
+          if (!tryMerchantInteraction(state, player)) tryPickup(state, player, ctx);
+        }
+      }
       if (player.drop && !player.prevDrop) dropActiveWeapon(state, player);
 
+      const riddenVehicle = findVehicle(state, player.vehicleId);
+      if (player.vehicleId && !riddenVehicle) player.vehicleId = null;
+      if (riddenVehicle) {
+        if (riddenVehicle.driverId === player.id) { player.x = riddenVehicle.x; player.y = riddenVehicle.y; }
+        else { const seat = Math.max(0, riddenVehicle.passengers.indexOf(player.id)); const seatAngle = riddenVehicle.angle + Math.PI / 2 + (seat % 2 ? Math.PI : 0); player.x = riddenVehicle.x + Math.cos(seatAngle) * 9; player.y = riddenVehicle.y + Math.sin(seatAngle) * 9; }
+        player.fire = false; player.build = false; player.buildConfirm = false; player.reloadRequest = false; player.drop = false;
+      }
       const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
-      if (moveLength > 0.01) {
+      if (!riddenVehicle && moveLength > 0.01) {
         let movementSpeed = player.speedBoostFrames > 0 ? 10.2 : 7.2;
         const weather = state.dynamicEvent;
-        if (weather && (weather.kind === 'sandstorm' || weather.kind === 'snowfall') && distanceSquared(player.x, player.y, weather.x, weather.y) <= weather.radius * weather.radius) {
-          movementSpeed *= weather.kind === 'sandstorm' ? 0.82 : 0.90;
+        if (weather && ['sandstorm', 'snowfall', 'rain', 'fog'].includes(weather.kind) && distanceSquared(player.x, player.y, weather.x, weather.y) <= weather.radius * weather.radius) {
+          movementSpeed *= weather.kind === 'sandstorm' ? 0.82 : weather.kind === 'snowfall' ? 0.90 : weather.kind === 'rain' ? 0.95 : 0.92;
         }
         const dx = (player.moveX / Math.max(1, moveLength)) * movementSpeed;
         const dy = (player.moveY / Math.max(1, moveLength)) * movementSpeed;
@@ -1808,6 +2188,19 @@ export default defineSim({
     state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
     updateDebris(state);
     state.walls = state.walls.filter((wall) => wall.hp > 0);
+    state.npcs = state.npcs.filter((npc) => npc.health > 0);
+    for (const vehicle of [...state.vehicles]) {
+      if (vehicle.hp > 0) continue;
+      for (const id of [vehicle.driverId, ...vehicle.passengers].filter(Boolean) as string[]) {
+        const occupant = state.players[id];
+        if (occupant) { occupant.vehicleId = null; occupant.x = clamp(vehicle.x + 38, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R); occupant.y = clamp(vehicle.y + 34, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R); }
+      }
+      state.vehicles = state.vehicles.filter((candidate) => candidate.id !== vehicle.id);
+      for (let i = 0; i < 8; i += 1) state.debris.push({ id: makeId(state, 'vehicle_debris'), x: vehicle.x, y: vehicle.y, vx: Math.cos(i * Math.PI / 4) * 2.8, vy: Math.sin(i * Math.PI / 4) * 2.8, life: 24, maxLife: 24, color: '#65746b', size: 5 + (i % 3), angle: i, spin: (i % 2 ? 1 : -1) * 0.12 });
+      spawnLoot(state, vehicle.x, vehicle.y, vehicle.kind === 'boat' ? 'wood' : 'ammo_box', vehicle.kind === 'boat' ? 10 : 35);
+    }
+    if (state.debris.length > 260) state.debris.splice(0, state.debris.length - 260);
+    if (state.explosions.length > 64) state.explosions.splice(0, state.explosions.length - 64);
 
     const survivors = Object.values(state.players).filter((player) => !player.eliminated && player.deadFrames === 0 && player.health > 0);
     if (survivors.length <= 1) finishRound(state, ctx);

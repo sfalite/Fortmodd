@@ -1,20 +1,7 @@
-# Fortmodd v24 — Stable Reconciliation & Spatial Rendering
+# Fortmodd v25 — The Big World Update
 
-- Kept `predict: 'world'` unchanged. The authoritative/predicted simulation state is never modified for display.
-- Added frame-delta-based visual correction for impossible one-frame position jumps, including the local avatar; ordinary motion is untouched. There is no extra snapshot delay and no velocity extrapolation.
-- The plane uses a separate correction, and everyone aboard shares that same visual offset to prevent passengers swaying independently from the plane.
-- Building placement cursor coordinates follow the same visual camera correction, so the preview remains aligned while a large correction fades.
-- Kept spatial viewport culling and strengthened the spatial-index fingerprint to detect IDs or bucket changes throughout a collection, including moved loot crossing cells.
-- Reduced simulation allocations by reusing the sorted player ID list for collision checks and projectile/explosion checks instead of sorting/copying player and obstacle arrays repeatedly.
 
-- Kept `predict: 'world'` unchanged.
-- Removed the extra client-side snapshot interpolation/extrapolation layer that caused remote players and airplane riders to sway, drift, or visually reverse during state reconciliation.
-- The renderer now draws the current SDK-predicted state directly; audio and event processing still run on incoming game frames, while visual drawing continues with `requestAnimationFrame`.
-- Preserved viewport culling for obstacles, loot, chests, walls, bullets, explosions, debris, players, biomes and roads. The minimap still intentionally displays the whole map.
-
-# Fortmodd
-
-**Build v0.17 — solid-object chest visibility, fully randomized biomes, and per-round combat stats.**
+**Build v0.25 — points of interest, vehicles, loot rarity, dynamic weather, NPCs, career progression, advanced destruction, and F3 diagnostics.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
@@ -37,11 +24,26 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 
 This is still a playable foundation rather than a full Fortnite feature set: it has an arcade plane-and-parachute drop, but no full building editor or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
 
+
+## Big World Update (v25)
+
+- **Unique points of interest:** randomized towns and named districts including a harbor, airfield, quarry, research site, snowy town, desert outpost, forest village and market; landmarks appear on the world and minimap.
+- **Drivable vehicles:** randomized cars, trucks, buses and boats with seats, fuel, damage, collision and an in-game vehicle HUD. Press E nearby to enter/exit, then steer with WASD.
+- **Loot rarity:** common, uncommon, rare, epic and legendary drops use distinct colors and glows; chest and event rewards roll a rarity grade.
+- **Dynamic weather:** rain fronts and fog banks now join sandstorms and snowfall, with animated area effects and small movement changes inside each active weather area.
+- **NPCs:** guards, scouts and merchants wander near settlements, react differently to nearby players and the storm, and can offer healing for coins. Defeated NPCs drop supplies.
+- **Persistent career progression:** local browser profile tracks wins, matches, total kills, total damage, best kills/damage, POI visits, loot finds and time spent driving. Challenges unlock titles such as Trailblazer, Scavenger, Driver, Champion and Veteran. This profile and its cosmetic title badge are stored in the current browser, not synced between devices or shown to other clients yet.
+- **Advanced destruction:** direct hits can break individual exterior or interior building wall segments so gaps are opened; buildings still have overall structural integrity. Destroyed trees leave a temporary fallen trunk, while other destruction keeps distinct debris and loot.
+- **F3 diagnostics:** shows FPS, ping, simulation rate, render time, visible/total entity counts and renderer correction counts/distances. This helps collect evidence for multiplayer jitter without changing `predict: 'world'`.
+
+The main simulation still uses `predict: 'world'`. Viewport culling is visual only; off-screen entities continue to exist and simulate on the server. The v25 archive has not been tested in a live modd.io multiplayer room, so vehicle synchronization and network behavior should be verified after import.
+
+
 ## Controls
 
 - **WASD / arrow keys** — move
 - **Mouse** — aim; hold left mouse button to fire
-- **Hold E** — open a nearby chest or pick up nearby loot immediately; the game interacts as soon as you enter range
+- **E** — interact with nearby chests or loot, enter/exit vehicles, or ask a merchant for healing; chests and loot respond as soon as you enter range
 - **Q** — build a wooden wall (10 wood)
 - **G** — drop the selected weapon onto the ground
 - **R** — reload
@@ -62,6 +64,7 @@ Fortmodd/
     fire_pistol.mp3
     fire_rifle.mp3
     fire_shotgun.mp3
+    fire_minigun.mp3
     reload.mp3
     man_scream1.mp3
     item_pickup.wav
