@@ -1248,11 +1248,11 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
   // Draw ocean waves only in the water. Previously waves were also stroked across
   // the island and then covered by land, wasting hundreds of canvas operations/frame.
   c.fillStyle = '#147fa5'; c.fillRect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
+  // Do not use Canvas clip masks for the PixiJS compatibility renderer here.
+  // The map's shoreline is painted over the water-wave pass immediately below,
+  // so drawing the waves first gives the same visible result without relying on
+  // even-odd clipping semantics (which differ between Canvas2D and Pixi Graphics).
   c.save();
-  c.beginPath();
-  c.rect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
-  traceLandShape(c);
-  c.clip('evenodd');
   const oceanTime = performance.now() * 0.001;
   const waveStep = 190;
   const minX = Math.floor((camX - width / (2 * zoom)) / waveStep) * waveStep;
@@ -1278,8 +1278,12 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
     }
   }
   c.restore();
+  // Draw land over the water waves; this naturally hides every wave on the island.
   traceLandShape(c); c.fillStyle = '#70b957'; c.fill();
-  c.save(); traceLandShape(c); c.clip();
+  // Biomes, tile texture and roads are placed within the island's land bounds.
+  // Keeping this as a regular PixiJS scene layer avoids a nested clip mask that
+  // could swallow the whole terrain layer in strict/runtime-specific renderers.
+  c.save();
   const groundView = makeWorldViewport(camX, camY, width, height, zoom);
   for (const biome of state.biomes ?? []) {
     if (!isWorldRectVisible(groundView, biome.x - biome.rx, biome.y - biome.ry, biome.rx * 2, biome.ry * 2, 24)) continue;
@@ -1295,10 +1299,12 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
     c.restore();
   }
   const tile = 96;
-  const tilesMinX = Math.max(0, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
-  const tilesMaxX = Math.min(WORLD_W, camX + width / (2 * zoom) + tile);
-  const tilesMinY = Math.max(0, Math.floor((camY - height / (2 * zoom)) / tile) * tile);
-  const tilesMaxY = Math.min(WORLD_H, camY + height / (2 * zoom) + tile);
+  // Keep the procedural grass tile pass inside the safe interior of the island
+  // now that it no longer depends on a renderer-specific clipping mask.
+  const tilesMinX = Math.max(LAND_MARGIN, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
+  const tilesMaxX = Math.min(WORLD_W - LAND_MARGIN, camX + width / (2 * zoom) + tile);
+  const tilesMinY = Math.max(LAND_MARGIN, Math.floor((camY - height / (2 * zoom)) / tile) * tile);
+  const tilesMaxY = Math.min(WORLD_H - LAND_MARGIN, camY + height / (2 * zoom) + tile);
   for (let x = tilesMinX; x < tilesMaxX; x += tile) {
     for (let y = tilesMinY; y < tilesMaxY; y += tile) {
       const n = tileHash(x / tile, y / tile) % 4;
