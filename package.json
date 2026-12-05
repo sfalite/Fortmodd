@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.44.0",
+  "version": "0.45.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd v44: restored translucent blue storm exterior zone and faster mouse-guided parachute with longer steering time.",
+  "description": "Fortmodd v45: large top-down light-red parachutes, descent-progress camera zoom, relative parachutist scaling, and airborne invulnerability.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
