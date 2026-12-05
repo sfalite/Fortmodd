@@ -227,6 +227,7 @@ type Player = {
   deadFrames: number; eliminated?: boolean; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
+  careerProfile?: CareerProfile; careerLoaded?: boolean; disconnected?: boolean;
 };
 type BiomeKind = 'grassland' | 'desert' | 'snow' | 'forest' | 'wetlands';
 type BiomeRegion = { id: string; kind: Exclude<BiomeKind, 'grassland'>; x: number; y: number; rx: number; ry: number; rotation: number };
@@ -961,6 +962,7 @@ function loadCareerProfile(): CareerProfile {
   } catch { return { ...EMPTY_CAREER }; }
 }
 let careerProfile = loadCareerProfile();
+let careerCloudSignature = '';
 let careerPlayerId = '';
 let careerRound = -1;
 let lastCareerServerWins = 0;
@@ -981,6 +983,31 @@ function saveCareerProfile(): void { try { localStorage.setItem(CAREER_STORAGE_K
 function updateCareerProgress(state: GameState, localId: string): void {
   const player = state.players?.[localId];
   if (!player) return;
+  if (player.careerLoaded && player.careerProfile) {
+    const cloudProfile: CareerProfile = {
+      wins: Math.max(0, Math.floor(player.careerProfile.wins ?? 0)),
+      matches: Math.max(0, Math.floor(player.careerProfile.matches ?? 0)),
+      totalKills: Math.max(0, Math.floor(player.careerProfile.totalKills ?? 0)),
+      totalDamage: Math.max(0, Math.floor(player.careerProfile.totalDamage ?? 0)),
+      bestKills: Math.max(0, Math.floor(player.careerProfile.bestKills ?? 0)),
+      bestDamage: Math.max(0, Math.floor(player.careerProfile.bestDamage ?? 0)),
+      poiVisits: Math.max(0, Math.floor(player.careerProfile.poiVisits ?? 0)),
+      lootFinds: Math.max(0, Math.floor(player.careerProfile.lootFinds ?? 0)),
+      vehicleTicks: Math.max(0, Math.floor(player.careerProfile.vehicleTicks ?? 0)),
+      unlockedTitles: Array.isArray(player.careerProfile.unlockedTitles) ? player.careerProfile.unlockedTitles.filter((v): v is string => typeof v === 'string') : [],
+    };
+    const signature = JSON.stringify(cloudProfile);
+    if (signature !== careerCloudSignature) {
+      careerProfile = cloudProfile;
+      careerCloudSignature = signature;
+      const now = performance.now();
+      if (now - careerLastPersistAt > 2500) {
+        saveCareerProfile(); // optional local cache only; modd.io cloud save remains authoritative
+        careerLastPersistAt = now;
+      }
+    }
+    return;
+  }
   const currentWins = Math.max(0, player.wins ?? 0);
   if (careerPlayerId !== localId) {
     careerPlayerId = localId;
@@ -1939,7 +1966,7 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
   c.fillStyle = '#e9c6a0'; c.fillRect(1, -6, 8, 3); c.fillRect(1, 3, 8, 3);
   c.restore();
   c.textAlign = 'center'; c.textBaseline = 'bottom'; c.font = player.id === localId ? 'bold 12px system-ui' : '11px system-ui';
-  // Career titles are browser-local cosmetics until the SDK exposes server-backed profiles.
+  // Career titles come from the modd.io cloud-saved career profile.
   if (player.id === localId && careerProfile.unlockedTitles.length > 0) {
     const title = careerProfile.unlockedTitles[careerProfile.unlockedTitles.length - 1].toUpperCase();
     const badgeWidth = Math.max(48, Math.min(116, title.length * 5.2 + 16));
@@ -2756,6 +2783,7 @@ async function refreshServerList(): Promise<void> {
     const data = await pageRooms() as { current: string | null; region: string | null; regions: RegionInfo[]; rooms: RoomInfo[] };
     const regions = data.regions ?? [];
     const rooms = data.rooms ?? [];
+    const nearestRegionId = data.region;
     let serverCount = 0;
 
     for (const region of regions) {
@@ -2764,7 +2792,7 @@ async function refreshServerList(): Promise<void> {
       const header = document.createElement('div');
       header.className = 'server-region-heading';
       const title = document.createElement('h3');
-      title.textContent = region.name;
+      title.textContent = region.id === nearestRegionId ? `${region.name} · NEAREST` : region.name;
       const regionActions = document.createElement('div');
       regionActions.className = 'region-actions';
       regionActions.append(
@@ -2783,9 +2811,11 @@ async function refreshServerList(): Promise<void> {
       }
       regionalRooms.forEach((room, index) => {
         serverCount += 1;
-        const label = `${region.name} ${index + 1}`;
+        const label = room.label || `${region.name} ${index + 1}`;
         const current = data.current === room.name;
-        const button = addMenuButton(`${label}  ·  ${room.players}/${room.maxPlayers}${current ? '  ·  CURRENT' : room.full ? '  ·  FULL' : ''}`, `server-button${current ? ' current' : ''}`, () => connectToRoom('room', room), room.full && !current);
+        const version = room.versionLabel ? `  ·  ${room.versionLabel}` : '';
+        const status = current ? '  ·  CURRENT' : room.full ? '  ·  FULL' : '';
+        const button = addMenuButton(`${label}  ·  ${room.players}/${room.maxPlayers}${version}${status}`, `server-button${current ? ' current' : ''}`, () => connectToRoom('room', room), room.full && !current);
         section.append(button);
       });
       serverList.append(section);
@@ -2805,7 +2835,8 @@ async function refreshServerList(): Promise<void> {
       });
       serverList.append(section);
     }
-    setMenuMessage(`${serverCount} available room${serverCount === 1 ? '' : 's'} listed across ${regions.length} modd.io regions. The list only shows servers for Fortmodd.`);
+    const nearestRegionName = regions.find((item) => item.id === nearestRegionId)?.name;
+    setMenuMessage(`${serverCount} Fortmodd room${serverCount === 1 ? '' : 's'} across ${regions.length} official modd.io regions${nearestRegionName ? ` · nearest region: ${nearestRegionName}` : ''}. The list was refreshed from the platform.`);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     setMenuMessage(`Could not load servers: ${message}`);
