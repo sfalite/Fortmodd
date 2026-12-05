@@ -135,6 +135,10 @@ export class PixiCanvasContext {
   private height = 600;
   private initialized = false;
   private styleCache = new Map<string, TextStyle>();
+  private measureWidthCache = new Map<string, number>();
+  private textValueCache = new WeakMap<Text, string>();
+  private textStyleCache = new WeakMap<Text, TextStyle>();
+  private spriteTextureCache = new WeakMap<Sprite, Texture>();
   private imageTextures = new WeakMap<object, Texture>();
   private measureCanvas = document.createElement('canvas');
   private measureContext = this.measureCanvas.getContext('2d');
@@ -142,7 +146,7 @@ export class PixiCanvasContext {
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.width = Math.max(320, canvas.clientWidth || window.innerWidth);
     this.height = Math.max(240, canvas.clientHeight || window.innerHeight);
-    const resolution = Math.min(window.devicePixelRatio || 1, 2);
+    const resolution = Math.min(window.devicePixelRatio || 1, 1.35);
     this.ready = this.app.init({
       canvas,
       width: this.width,
@@ -151,7 +155,8 @@ export class PixiCanvasContext {
       autoDensity: true,
       autoStart: false,
       backgroundColor: 0x183522,
-      backgroundAlpha: 1,
+      // Keep the WebGL canvas transparent when the menu is open; CSS supplies the scenic menu backdrop.
+      backgroundAlpha: 0,
       antialias: true,
       powerPreference: 'high-performance',
       preference: ['webgl', 'canvas'],
@@ -230,7 +235,7 @@ export class PixiCanvasContext {
     if (!anticlockwise) { while (delta < 0) delta += Math.PI * 2; if (delta > Math.PI * 2) delta = Math.PI * 2; }
     else { while (delta > 0) delta -= Math.PI * 2; if (delta < -Math.PI * 2) delta = -Math.PI * 2; }
     if (Math.abs(delta) < 0.00001) return;
-    const count = Math.max(8, Math.min(96, Math.ceil(Math.abs(delta) / (Math.PI / 16))));
+    const count = Math.max(8, Math.min(72, Math.ceil(Math.abs(delta) / (Math.PI / 12))));
     const pointAt = (t: number): Point => {
       const a = startAngle + delta * t;
       const ex = Math.cos(rotation) * rx * Math.cos(a) - Math.sin(rotation) * ry * Math.sin(a) + x;
@@ -248,8 +253,8 @@ export class PixiCanvasContext {
     const last = this.currentPathPoint();
     if (!last) { this.moveTo(x, y); return; }
     const cp = transformPoint(this.state.transform, cpx, cpy); const end = transformPoint(this.state.transform, x, y);
-    for (let i = 1; i <= 10; i += 1) {
-      const t = i / 10; const omt = 1 - t;
+    for (let i = 1; i <= 6; i += 1) {
+      const t = i / 6; const omt = 1 - t;
       this.path.push({ type: 'line', x: omt * omt * last.x + 2 * omt * t * cp.x + t * t * end.x, y: omt * omt * last.y + 2 * omt * t * cp.y + t * t * end.y });
     }
   }
@@ -257,8 +262,8 @@ export class PixiCanvasContext {
     const last = this.currentPathPoint();
     if (!last) { this.moveTo(x, y); return; }
     const cp1 = transformPoint(this.state.transform, cp1x, cp1y); const cp2 = transformPoint(this.state.transform, cp2x, cp2y); const end = transformPoint(this.state.transform, x, y);
-    for (let i = 1; i <= 14; i += 1) {
-      const t = i / 14; const omt = 1 - t;
+    for (let i = 1; i <= 8; i += 1) {
+      const t = i / 8; const omt = 1 - t;
       const px = omt ** 3 * last.x + 3 * omt ** 2 * t * cp1.x + 3 * omt * t ** 2 * cp2.x + t ** 3 * end.x;
       const py = omt ** 3 * last.y + 3 * omt ** 2 * t * cp1.y + 3 * omt * t ** 2 * cp2.y + t ** 3 * end.y;
       this.path.push({ type: 'line', x: px, y: py });
@@ -346,7 +351,6 @@ export class PixiCanvasContext {
       // Source cropping is not used by Fortmodd today. Keep the full texture rather than creating per-frame texture regions.
       sprite.position.set(p.x, p.y);
     }
-    this.currentContainer.addChild(sprite);
   }
 
   fillText(text: string, x: number, y: number, maxWidth?: number): void {
@@ -355,7 +359,7 @@ export class PixiCanvasContext {
     const css = typeof color === 'string' ? cssColor(color) : { color: 0xffffff, alpha: 1 };
     const cacheKey = `${font.family}|${font.size}|${font.weight}|${css.color}`;
     let style = this.styleCache.get(cacheKey);
-    if (!style) { style = new TextStyle({ fontFamily: font.family, fontSize: font.size, fontWeight: font.weight as any, fill: colorHex(css.color), resolution: Math.min(window.devicePixelRatio || 1, 2) }); this.styleCache.set(cacheKey, style); }
+    if (!style) { style = new TextStyle({ fontFamily: font.family, fontSize: font.size, fontWeight: font.weight as any, fill: colorHex(css.color), resolution: Math.min(window.devicePixelRatio || 1, 1.35) }); this.styleCache.set(cacheKey, style); }
     const node = this.getText(style, value);
     const p = transformPoint(this.state.transform, x, y); const scale = scaleOf(this.state.transform);
     const localWidth = this.measureText(value).width;
@@ -368,12 +372,25 @@ export class PixiCanvasContext {
     node.scale.set(scale.x * widthScale, scale.y);
     node.alpha = this.state.globalAlpha * css.alpha;
     node.blendMode = this.blendModeForState() as any;
-    this.currentContainer.addChild(node);
   }
   measureText(text: string): TextMetrics {
-    if (!this.measureContext) return { width: String(text).length * 6 } as TextMetrics;
+    const value = String(text);
+    const key = `${this.state.font}\u0000${value}`;
+    const cachedWidth = this.measureWidthCache.get(key);
+    if (cachedWidth !== undefined) return { width: cachedWidth } as TextMetrics;
+    if (!this.measureContext) return { width: value.length * 6 } as TextMetrics;
     this.measureContext.font = this.state.font;
-    return this.measureContext.measureText(String(text));
+    const width = this.measureContext.measureText(value).width;
+    if (this.measureWidthCache.size >= 4096) {
+      let removeCount = 1024;
+      for (const oldKey of this.measureWidthCache.keys()) {
+        this.measureWidthCache.delete(oldKey);
+        removeCount -= 1;
+        if (removeCount <= 0) break;
+      }
+    }
+    this.measureWidthCache.set(key, width);
+    return { width } as TextMetrics;
   }
 
   setLineDash(segments: number[]): void { this.state.lineDash = Array.isArray(segments) ? [...segments] : []; }
@@ -434,14 +451,19 @@ export class PixiCanvasContext {
   private getText(style: TextStyle, value: string): Text {
     let node = this.textPool[this.textIndex];
     if (!node) { node = new Text({ text: value, style }); this.textPool[this.textIndex] = node; }
-    this.textIndex += 1; node.text = value; node.style = style; node.alpha = 1; node.visible = true; node.renderable = true;
+    this.textIndex += 1;
+    if (this.textValueCache.get(node) !== value) { node.text = value; this.textValueCache.set(node, value); }
+    if (this.textStyleCache.get(node) !== style) { node.style = style; this.textStyleCache.set(node, style); }
+    node.alpha = 1; node.visible = true; node.renderable = true;
     this.currentContainer.addChild(node);
     return node;
   }
   private getSprite(texture: Texture): Sprite {
     let node = this.spritePool[this.spriteIndex];
     if (!node) { node = new Sprite(texture); this.spritePool[this.spriteIndex] = node; }
-    this.spriteIndex += 1; node.texture = texture; node.visible = true; node.renderable = true;
+    this.spriteIndex += 1;
+    if (this.spriteTextureCache.get(node) !== texture) { node.texture = texture; this.spriteTextureCache.set(node, texture); }
+    node.visible = true; node.renderable = true;
     this.currentContainer.addChild(node);
     return node;
   }
@@ -548,7 +570,7 @@ export class PixiCanvasContext {
       return stops[stops.length - 1];
     };
     const r0 = Math.max(0, gradient.r0); const r1 = Math.max(r0, gradient.r1);
-    const rings = 24;
+    const rings = 10;
     for (let i = rings; i >= 0; i -= 1) {
       const t = i / rings; const stop = stopAt(t); const radius = r0 + (r1 - r0) * t;
       const graphic = this.getGraphics(); graphic.blendMode = this.blendModeForState() as any;

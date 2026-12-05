@@ -8,8 +8,20 @@
 * { box-sizing: border-box; }
 html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 body { user-select: none; -webkit-user-select: none; }
-#app { position: relative; min-height: 100dvh; background: #6fb657; }
-#game { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: default; }
+#app {
+  position: relative;
+  min-height: 100dvh;
+  /* Scenic fallback while no room snapshot is available: ocean, coastline, island and road-like detail. */
+  background-color: #0f6f8e;
+  background-image:
+    repeating-linear-gradient(32deg, transparent 0 116px, rgba(230,248,239,.11) 117px 119px, transparent 120px 208px),
+    repeating-linear-gradient(122deg, transparent 0 168px, rgba(225,242,212,.08) 169px 172px, transparent 173px 264px),
+    radial-gradient(ellipse 67% 78% at 51% 50%, rgba(89,159,69,.98) 0 53%, rgba(204,193,133,.98) 53.6% 56%, rgba(95,163,78,.98) 56.7% 62%, transparent 62.7%),
+    radial-gradient(ellipse 84% 96% at 50% 50%, rgba(51,126,145,.22) 0 49%, transparent 50%),
+    linear-gradient(140deg, #0a4e6c 0%, #137f9f 52%, #073e5d 100%);
+  background-size: cover;
+}
+#game { position: absolute; inset: 0; display: block; width: 100%; height: 100%; background: transparent; touch-action: none; cursor: default; }
 .brand {
   position: absolute; z-index: 2; left: 18px; top: 16px; display: flex; align-items: center; gap: 10px;
   padding: 9px 13px 9px 9px; border: 1px solid rgba(255,255,255,.26); border-radius: 12px;

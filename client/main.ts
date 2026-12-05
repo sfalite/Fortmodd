@@ -233,7 +233,7 @@ type Obstacle = { id: string; kind: 'building' | 'house' | 'tree' | 'rock' | 'ca
 type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number };
 type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number; physicsBody?: number | null };
 type PhysicsProp = { id: string; kind: 'crate' | 'barrel'; x: number; y: number; angle: number; size: number; hp: number; maxHp: number };
-type CityDevice = { id: string; kind: 'gate' | 'signal' | 'lift'; x: number; y: number; w: number; h: number; active: boolean; phase: number; nextFlipFrame: number; nextActionFrame: number; pairId?: string };
+type CityDevice = { id: string; kind: 'lift'; x: number; y: number; w: number; h: number; active: boolean; phase: number; nextFlipFrame: number; nextActionFrame: number; pairId?: string };
 type PhysicsDiagnostics = { bodyCount: number; dynamicBodies: number; staticBodies: number; activeActors: number; vehicles: number; npcs: number; physicsProps: number; physicalDebris: number; updatedFrame: number };
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary'; ammo?: number; reserve?: number };
@@ -1023,7 +1023,7 @@ function drawDebugOverlay(c: CanvasRenderingContext2D, state: GameState, width: 
     `ENTITIES ${totalEntities}  BULLETS ${state.bullets?.length ?? 0}  PARTICLES ${state.debris?.length ?? 0}  PREDICT WORLD`,
     `RAPIER BODIES ${state.physicsDiagnostics?.bodyCount ?? '--'}  DYNAMIC ${state.physicsDiagnostics?.dynamicBodies ?? '--'}  STATIC ${state.physicsDiagnostics?.staticBodies ?? '--'}`,
     `PHYSICS ACTORS ${state.physicsDiagnostics?.activeActors ?? '--'}  PROPS ${state.physicsDiagnostics?.physicsProps ?? state.physicsProps?.length ?? 0}  FRAGMENTS ${state.physicsDiagnostics?.physicalDebris ?? '--'}`,
-    `CITY DEVICES ${state.cityDevices?.length ?? 0}  DEVICES: GATE / SIGNAL / LIFT  F3 COLLISION VIEW`,
+    `CITY DEVICES ${state.cityDevices?.length ?? 0}  TELEPORT PLATFORMS ONLY  F3 COLLISION VIEW`,
     `POSITION CORRECTIONS ${visualCorrectionCount}  LAST ${lastVisualCorrectionDistance.toFixed(1)}u / ${lastVisualCorrectionAt ? Math.round(performance.now() - lastVisualCorrectionAt) + 'ms ago' : 'none'}`,
   ];
   const boxW = Math.min(350, width - 24); const boxH = 18 + lines.length * 16;
@@ -1244,17 +1244,146 @@ function buildingWallRects(building: Obstacle): Rect[] {
   return walls.filter((wall, index) => wall.w > 1 && wall.h > 1 && !destroyed.has(index));
 }
 
+const GROUND_CHUNK_SIZE = 1024;
+const GROUND_CACHE_SCALE = 0.5;
+const groundChunkCache = new Map<string, HTMLCanvasElement>();
+let groundCacheMapSignature = '';
+
+function groundMapSignature(state: GameState): string {
+  const biomes = (state.biomes ?? []).map((b) => `${b.id}:${b.kind}:${b.x},${b.y},${b.rx},${b.ry},${b.rotation}`).join(';');
+  const roads = (state.roads ?? []).map((r) => `${r.id}:${r.x1},${r.y1},${r.x2},${r.y2},${r.width}`).join(';');
+  return `${biomes}#${roads}`;
+}
+
+/**
+ * Rasterize static ground art once per visible 1024x1024 world chunk.
+ * PixiJS still composites the map as textured scene sprites, while terrain tile,
+ * biome, road and shoreline paths are no longer rebuilt into hundreds of Graphics
+ * objects every render frame.
+ */
+function getGroundChunkCanvas(state: GameState, chunkX: number, chunkY: number): HTMLCanvasElement {
+  const key = `${chunkX}:${chunkY}`;
+  const cached = groundChunkCache.get(key);
+  if (cached) return cached;
+
+  const chunk = document.createElement('canvas');
+  chunk.width = Math.round(GROUND_CHUNK_SIZE * GROUND_CACHE_SCALE);
+  chunk.height = Math.round(GROUND_CHUNK_SIZE * GROUND_CACHE_SCALE);
+  const g = chunk.getContext('2d', { alpha: true });
+  if (!g) return chunk;
+
+  // Keep transparent water pixels so the animated ocean is rendered below the land.
+  g.clearRect(0, 0, chunk.width, chunk.height);
+  g.setTransform(GROUND_CACHE_SCALE, 0, 0, GROUND_CACHE_SCALE, -chunkX * GROUND_CACHE_SCALE, -chunkY * GROUND_CACHE_SCALE);
+  traceLandShape(g);
+  g.fillStyle = '#70b957';
+  g.fill();
+
+  // Clip only while baking the offscreen raster. This is native Canvas2D, not a
+  // Pixi Graphics mask, and it is created once when a chunk first becomes visible.
+  g.save();
+  traceLandShape(g);
+  g.clip();
+
+  for (const biome of state.biomes ?? []) {
+    if (biome.x + biome.rx < chunkX || biome.y + biome.ry < chunkY || biome.x - biome.rx > chunkX + GROUND_CHUNK_SIZE || biome.y - biome.ry > chunkY + GROUND_CHUNK_SIZE) continue;
+    const palette = biomePalette(biome.kind);
+    g.save();
+    g.translate(biome.x, biome.y);
+    g.rotate(biome.rotation);
+    g.fillStyle = palette.ground;
+    g.beginPath();
+    g.ellipse(0, 0, biome.rx, biome.ry, 0, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = palette.detail;
+    g.lineWidth = 3;
+    // Fewer deterministic ground strokes than the old per-frame pass.
+    for (let i = 0; i < 10; i += 1) {
+      const bx = -biome.rx * 0.8 + (tileHash(i, Math.round(biome.x)) % 1000) / 1000 * biome.rx * 1.6;
+      const by = -biome.ry * 0.8 + (tileHash(i + 44, Math.round(biome.y)) % 1000) / 1000 * biome.ry * 1.6;
+      g.beginPath();
+      g.moveTo(bx, by);
+      g.lineTo(bx + 15 + (i % 5) * 4, by + (i % 2 ? 4 : -4));
+      g.stroke();
+    }
+    g.restore();
+  }
+
+  const tile = 96;
+  const tilesMinX = Math.max(LAND_MARGIN, Math.floor(chunkX / tile) * tile);
+  const tilesMaxX = Math.min(WORLD_W - LAND_MARGIN, chunkX + GROUND_CHUNK_SIZE);
+  const tilesMinY = Math.max(LAND_MARGIN, Math.floor(chunkY / tile) * tile);
+  const tilesMaxY = Math.min(WORLD_H - LAND_MARGIN, chunkY + GROUND_CHUNK_SIZE);
+  const tileColors = ['rgba(48,123,56,.07)', 'rgba(202,230,112,.08)', 'rgba(38,111,57,.05)', 'rgba(240,244,161,.06)'];
+  for (let x = tilesMinX; x < tilesMaxX; x += tile) {
+    for (let y = tilesMinY; y < tilesMaxY; y += tile) {
+      const n = tileHash(x / tile, y / tile) % tileColors.length;
+      g.fillStyle = tileColors[n];
+      g.fillRect(x, y, tile, tile);
+      const speck = tileHash(x / tile + 91, y / tile + 23);
+      g.fillStyle = 'rgba(43,103,48,.18)';
+      // Two flecks per tile instead of three; at half-resolution this remains visible.
+      for (let dot = 0; dot < 2; dot += 1) {
+        const px = x + 14 + ((speck >>> (dot * 5)) % 65);
+        const py = y + 12 + ((speck >>> (dot * 4 + 3)) % 66);
+        g.fillRect(px, py, 3, 2);
+      }
+    }
+  }
+
+  g.save();
+  g.strokeStyle = 'rgba(205,187,131,.57)';
+  g.lineWidth = 42;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  for (const road of state.roads ?? []) {
+    const minX = Math.min(road.x1, road.x2) - road.width - 30;
+    const minY = Math.min(road.y1, road.y2) - road.width - 30;
+    const maxX = Math.max(road.x1, road.x2) + road.width + 30;
+    const maxY = Math.max(road.y1, road.y2) + road.width + 30;
+    if (maxX < chunkX || maxY < chunkY || minX > chunkX + GROUND_CHUNK_SIZE || minY > chunkY + GROUND_CHUNK_SIZE) continue;
+    g.lineWidth = road.width;
+    g.beginPath();
+    g.moveTo(road.x1, road.y1);
+    g.lineTo((road.x1 + road.x2) / 2 + (road.y2 - road.y1) * 0.09, (road.y1 + road.y2) / 2 + (road.x1 - road.x2) * 0.09);
+    g.lineTo(road.x2, road.y2);
+    g.stroke();
+    g.strokeStyle = 'rgba(244,232,187,.24)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(road.x1, road.y1);
+    g.lineTo(road.x2, road.y2);
+    g.stroke();
+    g.strokeStyle = 'rgba(205,187,131,.57)';
+  }
+  g.restore();
+  g.restore();
+
+  // Cache a clean shoreline on top of the terrain, retaining the existing look.
+  g.save();
+  traceLandShape(g);
+  g.strokeStyle = 'rgba(226,250,247,.78)';
+  g.lineWidth = 12;
+  g.stroke();
+  g.strokeStyle = 'rgba(251,255,236,.38)';
+  g.lineWidth = 3;
+  g.stroke();
+  g.restore();
+
+  groundChunkCache.set(key, chunk);
+  return chunk;
+}
+
 function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number, camY: number, width: number, height: number, zoom: number): void {
-  // Draw ocean waves only in the water. Previously waves were also stroked across
-  // the island and then covered by land, wasting hundreds of canvas operations/frame.
-  c.fillStyle = '#147fa5'; c.fillRect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
-  // Do not use Canvas clip masks for the PixiJS compatibility renderer here.
-  // The map's shoreline is painted over the water-wave pass immediately below,
-  // so drawing the waves first gives the same visible result without relying on
-  // even-odd clipping semantics (which differ between Canvas2D and Pixi Graphics).
+  // The ocean fill and waves remain dynamic, but terrain art is now baked into
+  // cached chunks and submitted to PixiJS as a few textures instead of hundreds
+  // of per-frame Graphics paths.
+  c.fillStyle = '#147fa5';
+  c.fillRect(-WORLD_W, -WORLD_H, WORLD_W * 3, WORLD_H * 3);
+
   c.save();
   const oceanTime = performance.now() * 0.001;
-  const waveStep = 190;
+  const waveStep = 245;
   const minX = Math.floor((camX - width / (2 * zoom)) / waveStep) * waveStep;
   const maxX = camX + width / (2 * zoom) + waveStep;
   const minY = Math.floor((camY - height / (2 * zoom)) / waveStep) * waveStep;
@@ -1278,54 +1407,27 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
     }
   }
   c.restore();
-  // Draw land over the water waves; this naturally hides every wave on the island.
-  traceLandShape(c); c.fillStyle = '#70b957'; c.fill();
-  // Biomes, tile texture and roads are placed within the island's land bounds.
-  // Keeping this as a regular PixiJS scene layer avoids a nested clip mask that
-  // could swallow the whole terrain layer in strict/runtime-specific renderers.
-  c.save();
-  const groundView = makeWorldViewport(camX, camY, width, height, zoom);
-  for (const biome of state.biomes ?? []) {
-    if (!isWorldRectVisible(groundView, biome.x - biome.rx, biome.y - biome.ry, biome.rx * 2, biome.ry * 2, 24)) continue;
-    const palette = biomePalette(biome.kind);
-    c.save(); c.translate(biome.x, biome.y); c.rotate(biome.rotation); c.fillStyle = palette.ground;
-    c.beginPath(); c.ellipse(0, 0, biome.rx, biome.ry, 0, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = palette.detail; c.lineWidth = 3;
-    for (let i = 0; i < 16; i += 1) {
-      const bx = -biome.rx * 0.8 + (tileHash(i, Math.round(biome.x)) % 1000) / 1000 * biome.rx * 1.6;
-      const by = -biome.ry * 0.8 + (tileHash(i + 44, Math.round(biome.y)) % 1000) / 1000 * biome.ry * 1.6;
-      c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + 15 + (i % 5) * 4, by + (i % 2 ? 4 : -4)); c.stroke();
-    }
-    c.restore();
+
+  const signature = groundMapSignature(state);
+  if (signature !== groundCacheMapSignature) {
+    groundChunkCache.clear();
+    groundCacheMapSignature = signature;
   }
-  const tile = 96;
-  // Keep the procedural grass tile pass inside the safe interior of the island
-  // now that it no longer depends on a renderer-specific clipping mask.
-  const tilesMinX = Math.max(LAND_MARGIN, Math.floor((camX - width / (2 * zoom)) / tile) * tile);
-  const tilesMaxX = Math.min(WORLD_W - LAND_MARGIN, camX + width / (2 * zoom) + tile);
-  const tilesMinY = Math.max(LAND_MARGIN, Math.floor((camY - height / (2 * zoom)) / tile) * tile);
-  const tilesMaxY = Math.min(WORLD_H - LAND_MARGIN, camY + height / (2 * zoom) + tile);
-  for (let x = tilesMinX; x < tilesMaxX; x += tile) {
-    for (let y = tilesMinY; y < tilesMaxY; y += tile) {
-      const n = tileHash(x / tile, y / tile) % 4;
-      c.fillStyle = ['rgba(48,123,56,.07)', 'rgba(202,230,112,.08)', 'rgba(38,111,57,.05)', 'rgba(240,244,161,.06)'][n];
-      c.fillRect(x, y, tile, tile);
-      const speck = tileHash(x / tile + 91, y / tile + 23);
-      c.fillStyle = 'rgba(43,103,48,.18)';
-      for (let dot = 0; dot < 3; dot += 1) {
-        const px = x + 14 + ((speck >>> (dot * 5)) % 65); const py = y + 12 + ((speck >>> (dot * 4 + 3)) % 66); c.fillRect(px, py, 3, 2);
-      }
+
+  const halfW = width / (2 * zoom);
+  const halfH = height / (2 * zoom);
+  const viewLeft = Math.max(0, camX - halfW - 32);
+  const viewTop = Math.max(0, camY - halfH - 32);
+  const viewRight = Math.min(WORLD_W, camX + halfW + 32);
+  const viewBottom = Math.min(WORLD_H, camY + halfH + 32);
+  const firstChunkX = Math.floor(viewLeft / GROUND_CHUNK_SIZE) * GROUND_CHUNK_SIZE;
+  const firstChunkY = Math.floor(viewTop / GROUND_CHUNK_SIZE) * GROUND_CHUNK_SIZE;
+  for (let chunkX = firstChunkX; chunkX < viewRight; chunkX += GROUND_CHUNK_SIZE) {
+    for (let chunkY = firstChunkY; chunkY < viewBottom; chunkY += GROUND_CHUNK_SIZE) {
+      const image = getGroundChunkCanvas(state, chunkX, chunkY);
+      c.drawImage(image, chunkX, chunkY, GROUND_CHUNK_SIZE, GROUND_CHUNK_SIZE);
     }
   }
-  c.save(); c.strokeStyle = 'rgba(205,187,131,.57)'; c.lineWidth = 42; c.lineCap = 'round'; c.lineJoin = 'round';
-  for (const road of state.roads ?? []) {
-    const roadMinX = Math.min(road.x1, road.x2); const roadMinY = Math.min(road.y1, road.y2);
-    if (!isWorldRectVisible(groundView, roadMinX, roadMinY, Math.abs(road.x2 - road.x1), Math.abs(road.y2 - road.y1), road.width + Math.hypot(road.x2 - road.x1, road.y2 - road.y1) * 0.1 + 30)) continue;
-    c.lineWidth = road.width; c.beginPath(); c.moveTo(road.x1, road.y1); c.lineTo((road.x1 + road.x2) / 2 + (road.y2 - road.y1) * 0.09, (road.y1 + road.y2) / 2 + (road.x1 - road.x2) * 0.09); c.lineTo(road.x2, road.y2); c.stroke();
-    c.strokeStyle = 'rgba(244,232,187,.24)'; c.lineWidth = 2; c.beginPath(); c.moveTo(road.x1, road.y1); c.lineTo(road.x2, road.y2); c.stroke(); c.strokeStyle = 'rgba(205,187,131,.57)';
-  }
-  c.restore(); c.restore();
-  c.save(); traceLandShape(c); c.strokeStyle = 'rgba(226,250,247,.78)'; c.lineWidth = 12; c.stroke(); c.strokeStyle = 'rgba(251,255,236,.38)'; c.lineWidth = 3; c.stroke(); c.restore();
 }
 
 function drawObstacleHealthBar(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
@@ -1604,31 +1706,14 @@ function drawPhysicsProp(c: CanvasRenderingContext2D, prop: PhysicsProp): void {
 
 function drawCityDevices(c: CanvasRenderingContext2D, devices: CityDevice[]): void {
   for (const device of devices) {
+    if (device.kind !== 'lift') continue;
     c.save();
-    if (device.kind === 'gate') {
-      c.fillStyle = 'rgba(0,0,0,.25)'; c.fillRect(device.x - 12, device.y - device.h / 2 + 4, 24, device.h);
-      c.fillStyle = '#344d49'; c.fillRect(device.x - 10, device.y - device.h / 2, 5, device.h); c.fillRect(device.x + 5, device.y - device.h / 2, 5, device.h);
-      c.fillStyle = device.active ? '#9bcaa0' : '#e6b853';
-      if (device.active) {
-        c.fillRect(device.x - 9, device.y - device.h / 2, 4, 10); c.fillRect(device.x + 5, device.y + device.h / 2 - 10, 4, 10);
-      } else {
-        c.fillRect(device.x - 8, device.y - 3, 16, 6);
-        c.strokeStyle = '#593e27'; c.lineWidth = 2; c.beginPath(); c.moveTo(device.x - 7, device.y - 3); c.lineTo(device.x + 7, device.y + 3); c.stroke();
-      }
-      c.strokeStyle = '#182d25'; c.lineWidth = 1.5; c.strokeRect(device.x - 10, device.y - device.h / 2, 20, device.h);
-    } else if (device.kind === 'signal') {
-      c.fillStyle = 'rgba(0,0,0,.22)'; c.beginPath(); c.ellipse(device.x + 3, device.y + 5, 14, 8, 0, 0, Math.PI * 2); c.fill();
-      c.fillStyle = '#263b3b'; roundRect(c, device.x - 8, device.y - 14, 16, 28, 4); c.fill();
-      c.fillStyle = device.phase === 0 ? '#ff665a' : '#56635d'; c.beginPath(); c.arc(device.x, device.y - 7, 4, 0, Math.PI * 2); c.fill();
-      c.fillStyle = device.phase === 1 ? '#8ded8a' : '#4d5b53'; c.beginPath(); c.arc(device.x, device.y + 6, 4, 0, Math.PI * 2); c.fill();
-      c.strokeStyle = '#c2d6bd'; c.lineWidth = 1; c.strokeRect(device.x - 8, device.y - 14, 16, 28);
-    } else {
-      const pulse = 0.5 + Math.sin((latestGameState?.frame ?? 0) * 0.11 + device.x) * 0.12;
-      c.fillStyle = `rgba(67,204,239,${0.14 + pulse * 0.12})`; c.beginPath(); c.arc(device.x, device.y, 26, 0, Math.PI * 2); c.fill();
-      c.strokeStyle = '#67d7f2'; c.lineWidth = 3; c.beginPath(); c.arc(device.x, device.y, 20, 0, Math.PI * 2); c.stroke();
-      c.strokeStyle = '#d5f6ff'; c.lineWidth = 2; c.beginPath(); c.arc(device.x, device.y, 12, 0, Math.PI * 2); c.stroke();
-      c.fillStyle = '#b7f0ff'; c.beginPath(); c.moveTo(device.x, device.y - 7); c.lineTo(device.x + 6, device.y + 2); c.lineTo(device.x + 2, device.y + 2); c.lineTo(device.x + 2, device.y + 8); c.lineTo(device.x - 2, device.y + 8); c.lineTo(device.x - 2, device.y + 2); c.lineTo(device.x - 6, device.y + 2); c.closePath(); c.fill();
-    }
+    const pulse = 0.5 + Math.sin((latestGameState?.frame ?? 0) * 0.11 + device.x) * 0.12;
+    c.fillStyle = `rgba(67,204,239,${0.14 + pulse * 0.12})`;
+    c.beginPath(); c.arc(device.x, device.y, 26, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#67d7f2'; c.lineWidth = 3; c.beginPath(); c.arc(device.x, device.y, 20, 0, Math.PI * 2); c.stroke();
+    c.strokeStyle = '#d5f6ff'; c.lineWidth = 2; c.beginPath(); c.arc(device.x, device.y, 12, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = '#b7f0ff'; c.beginPath(); c.moveTo(device.x, device.y - 7); c.lineTo(device.x + 6, device.y + 2); c.lineTo(device.x + 2, device.y + 2); c.lineTo(device.x + 2, device.y + 8); c.lineTo(device.x - 2, device.y + 8); c.lineTo(device.x - 2, device.y + 2); c.lineTo(device.x - 6, device.y + 2); c.closePath(); c.fill();
     c.restore();
   }
 }
@@ -1658,7 +1743,6 @@ function drawPhysicsShapes(c: CanvasRenderingContext2D, state: GameState): void 
     else if (obstacle.kind !== 'bush') c.strokeRect(obstacle.x, obstacle.y, obstacle.w ?? 60, obstacle.h ?? 60);
   }
   for (const wall of state.walls ?? []) c.strokeRect(wall.x, wall.y, wall.w, wall.h);
-  for (const device of state.cityDevices ?? []) if (device.kind === 'gate' && !device.active) c.strokeRect(device.x - device.w / 2, device.y - device.h / 2, device.w, device.h);
   c.setLineDash([]); c.restore();
 }
 
@@ -1692,7 +1776,8 @@ function drawWeatherOverlay(c: CanvasRenderingContext2D, state: GameState, camX:
       c.beginPath(); c.arc(x, y, 1 + (i % 3) * 0.45, 0, Math.PI * 2); c.fill();
     }
   } else {
-    c.fillStyle = 'rgba(188,150,93,.11)'; c.fillRect(0, 0, width, height);
+    // The sandstorm gets a translucent blue environmental tint; dust streaks remain sandy so the event is readable.
+    c.fillStyle = 'rgba(43,132,174,.115)'; c.fillRect(0, 0, width, height);
     c.fillStyle = 'rgba(224,204,160,.34)';
     for (let i = 0; i < 44; i += 1) {
       const x = (i * 139 + frame * (2.1 + i % 3)) % width;
@@ -1994,9 +2079,10 @@ function drawDynamicEvent(c: CanvasRenderingContext2D, state: GameState): void {
   }
   c.save();
   const snow = event.kind === 'snowfall';
-  c.fillStyle = snow ? 'rgba(216,240,255,.12)' : 'rgba(209,166,90,.15)';
+  const sandstorm = event.kind === 'sandstorm';
+  c.fillStyle = snow ? 'rgba(216,240,255,.12)' : sandstorm ? 'rgba(43,132,174,.15)' : 'rgba(209,166,90,.15)';
   c.beginPath(); c.arc(event.x, event.y, event.radius, 0, Math.PI * 2); c.fill();
-  c.strokeStyle = snow ? `rgba(220,244,255,${0.45 + pulse * 0.25})` : `rgba(237,191,106,${0.45 + pulse * 0.25})`;
+  c.strokeStyle = snow ? `rgba(220,244,255,${0.45 + pulse * 0.25})` : sandstorm ? `rgba(112,207,234,${0.48 + pulse * 0.22})` : `rgba(237,191,106,${0.45 + pulse * 0.25})`;
   c.lineWidth = 3; c.setLineDash([10, 9]); c.beginPath(); c.arc(event.x, event.y, event.radius - 5, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
   for (let i = 0; i < 46; i += 1) {
     const seed = i * 2.399963229728653;
@@ -2004,7 +2090,7 @@ function drawDynamicEvent(c: CanvasRenderingContext2D, state: GameState): void {
     const drift = time * (snow ? 0.9 : 1.8);
     const px = event.x + Math.cos(seed + drift * 0.009) * radial;
     const py = event.y + Math.sin(seed * 1.7 + drift * 0.012) * radial;
-    c.strokeStyle = snow ? 'rgba(236,249,255,.65)' : 'rgba(244,208,141,.52)'; c.lineWidth = snow ? 2.2 : 1.5;
+    c.strokeStyle = snow ? 'rgba(236,249,255,.65)' : sandstorm ? 'rgba(244,208,141,.62)' : 'rgba(244,208,141,.52)'; c.lineWidth = snow ? 2.2 : 1.5;
     c.beginPath(); c.moveTo(px, py); c.lineTo(px + (snow ? 2 : -8), py + (snow ? 2 : 3)); c.stroke();
   }
   c.restore();
@@ -2467,11 +2553,11 @@ function draw(state: GameState, playerId: string): void {
       }
       let nearestDistance = 112 * 112;
       if (!nearby) for (const device of state.cityDevices ?? []) {
+        if (device.kind !== 'lift') continue;
         const d = (player.x - device.x) ** 2 + (player.y - device.y) ** 2;
-        const range = device.kind === 'lift' ? 52 * 52 : 42 * 42;
-        if (d < range && d < nearestDistance) {
+        if (d < 52 * 52 && d < nearestDistance) {
           nearestDistance = d;
-          nearby = device.kind === 'gate' ? `PRESS E  ${device.active ? 'CLOSE' : 'OPEN'} GATE` : device.kind === 'signal' ? 'PRESS E  CHANGE TRAFFIC LIGHT' : 'PRESS E  USE LIFT';
+          nearby = 'PRESS E  USE LIFT';
         }
       }
       if (!nearby) for (const chest of state.chests ?? []) {
