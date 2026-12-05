@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd with PixiJS 8 full-scene renderer, deterministic Rapier 2D physics, synchronized minigun loop audio, vehicle impact damage, and wider gameplay camera view.",
+  "description": "Fortmodd with PixiJS 8 full-scene renderer, deterministic Rapier 2D physics, synchronized minigun loop audio, vehicle impact damage, and closer player-centered camera framing.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
