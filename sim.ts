@@ -71,8 +71,7 @@ type Wall = { id: string; x: number; y: number; w: number; h: number; hp: number
 type Debris = { id: string; x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: string; size: number; angle: number; spin: number; physicsBody?: number | null }
 type PhysicsPropKind = 'crate' | 'barrel';
 type PhysicsProp = { id: string; kind: PhysicsPropKind; x: number; y: number; angle: number; size: number; hp: number; maxHp: number; physicsBody?: number | null; physicsDynamic?: boolean };
-type CityDeviceKind = 'gate' | 'signal' | 'lift';
-type CityDevice = { id: string; kind: CityDeviceKind; x: number; y: number; w: number; h: number; active: boolean; phase: number; nextFlipFrame: number; nextActionFrame: number; pairId?: string; physicsBody?: number | null };
+type CityDevice = { id: string; kind: 'lift'; x: number; y: number; w: number; h: number; active: boolean; phase: number; nextFlipFrame: number; nextActionFrame: number; pairId?: string };
 type PhysicsDiagnostics = { bodyCount: number; dynamicBodies: number; staticBodies: number; activeActors: number; vehicles: number; npcs: number; physicsProps: number; physicalDebris: number; updatedFrame: number };
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type LootRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
@@ -599,11 +598,7 @@ function generateCityDevices(ctx: any, pois: PointOfInterest[], obstacles: Obsta
   for (let i = 0; i < count; i += 1) {
     const poi = pois[i];
     const angle = ctx.rng() * TWO_PI;
-    const gate = findSpot(poi, 265, angle, 170);
-    const signal = findSpot(poi, 285, angle + 2.15, 195);
     const lift = findSpot(poi, 300, angle + 4.15, 205);
-    devices.push({ id: `city_gate_${i + 1}`, kind: 'gate', x: gate.x, y: gate.y, w: 14, h: 46, active: false, phase: 0, nextFlipFrame: 0, nextActionFrame: 0 });
-    devices.push({ id: `city_signal_${i + 1}`, kind: 'signal', x: signal.x, y: signal.y, w: 16, h: 16, active: false, phase: i % 2, nextFlipFrame: 60 + i * 11, nextActionFrame: 0 });
     devices.push({ id: `city_lift_${i + 1}`, kind: 'lift', x: lift.x, y: lift.y, w: 40, h: 40, active: true, phase: 0, nextFlipFrame: 0, nextActionFrame: 0, pairId: `city_lift_${((i + 4) % count) + 1}` });
   }
   return devices;
@@ -640,17 +635,6 @@ function ensurePhysicsPropBody(prop: PhysicsProp, world: any, state: FortmoddSta
   prop.physicsDynamic = desiredDynamic;
 }
 
-function ensureCityDevicePhysicsBody(device: CityDevice, world: any): void {
-  if (device.kind !== 'gate' || device.active) {
-    destroyEntityPhysicsBody(device, world);
-    return;
-  }
-  const existing = getRigidBody(world, device.physicsBody);
-  if (existing) return;
-  const body = createStaticBody(world, device.x, device.y);
-  attachBoxCollider(world, body, device.w / 2, device.h / 2, 0, 0, PHYS_GROUP_BUILDING, PHYS_FILTER_BUILDING, false, 0.28, 0);
-  device.physicsBody = body.handle;
-}
 
 function ensurePhysicalDebrisBody(piece: Debris, world: any): void {
   if (piece.physicsBody === undefined) return;
@@ -669,33 +653,10 @@ function ensurePhysicalDebrisBody(piece: Debris, world: any): void {
   piece.physicsBody = body.handle;
 }
 
-function updateCityDevices(state: FortmoddState, ctx: any): void {
-  for (const device of state.cityDevices) {
-    if (device.kind === 'signal' && ctx.frame >= device.nextFlipFrame) {
-      device.phase = (device.phase + 1) % 2;
-      device.nextFlipFrame = ctx.frame + 60;
-    }
-  }
-}
 
 function tryCityDeviceInteraction(state: FortmoddState, player: Player, ctx: any): boolean {
-  const device = [...state.cityDevices].sort(compareEntityIds).find((candidate) => distanceSquared(player.x, player.y, candidate.x, candidate.y) <= (candidate.kind === 'lift' ? 52 * 52 : 42 * 42));
+  const device = [...state.cityDevices].filter((candidate) => candidate.kind === 'lift').sort(compareEntityIds).find((candidate) => distanceSquared(player.x, player.y, candidate.x, candidate.y) <= 52 * 52);
   if (!device || ctx.frame < device.nextActionFrame) return false;
-  if (device.kind === 'gate') {
-    if (device.active) {
-      const overlapsActor = Object.values(state.players).some((other) => !other.eliminated && other.deadFrames <= 0 && !other.vehicleId && Math.abs(other.x - device.x) < device.w / 2 + PLAYER_R && Math.abs(other.y - device.y) < device.h / 2 + PLAYER_R);
-      if (overlapsActor) return false;
-    }
-    device.active = !device.active;
-    ensureCityDevicePhysicsBody(device, ctx.physics);
-    device.nextActionFrame = ctx.frame + 18;
-    return true;
-  }
-  if (device.kind === 'signal') {
-    device.phase = (device.phase + 1) % 2;
-    device.nextActionFrame = ctx.frame + 18;
-    return true;
-  }
   if (player.vehicleId || player.inPlane || player.parachuting) return false;
   const destination = state.cityDevices.find((candidate) => candidate.id === device.pairId && candidate.kind === 'lift');
   if (!destination || positionBlocked(state, destination.x, destination.y, PLAYER_R, player.id, undefined, false)) return false;
@@ -788,7 +749,6 @@ function collectReferencedPhysicsBodies(state: FortmoddState): Set<number> {
   for (const loot of state.loot) add(loot);
   for (const chest of state.chests) add(chest);
   for (const prop of state.physicsProps) add(prop);
-  for (const device of state.cityDevices) add(device);
   for (const piece of state.debris) add(piece);
   return used;
 }
@@ -816,7 +776,6 @@ function ensureRapierBodies(state: FortmoddState, ctx: any, playerIds: string[])
   for (const loot of [...state.loot].sort(compareEntityIds)) ensurePickupSensor(loot, 8, world);
   for (const chest of [...state.chests].sort(compareEntityIds)) ensurePickupSensor(chest, chest.kind === 'supply' ? 20 : 16, world);
   for (const prop of [...state.physicsProps].sort(compareEntityIds)) ensurePhysicsPropBody(prop, world, state);
-  for (const device of [...state.cityDevices].sort(compareEntityIds)) ensureCityDevicePhysicsBody(device, world);
   for (const piece of state.debris) ensurePhysicalDebrisBody(piece, world);
   for (const id of playerIds) {
     const player = state.players[id];
@@ -2544,7 +2503,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '28',
+  version: '33',
   // Deterministic Rapier 2D is supplied through the modd.io SDK driver; no local runtime/WASM folder is vendored.
   physics: rapier(RAPIER, { gravity: { x: 0, y: 0 }, timestep: 1 / 20 }),
   // Keep whole-world prediction to preserve the current immediate-input behavior.
@@ -2643,6 +2602,8 @@ export default defineSim({
 
   step(state: FortmoddState, ctx) {
     state.frame = ctx.frame;
+    // Strip legacy city gates/traffic lights from rooms that were created before this release.
+    state.cityDevices = (state.cityDevices ?? []).filter((device) => device.kind === 'lift');
     syncBots(state, ctx);
     const playerIds = Object.keys(state.players).sort();
     const humans = humanPlayerCount(state);
@@ -2708,7 +2669,6 @@ export default defineSim({
     state.roundFrame = ctx.frame - state.phaseFrame;
     updatePlane(state);
     updateDynamicEvent(state, ctx);
-    updateCityDevices(state, ctx);
     updateBotInputs(state, ctx);
     ensureRapierBodies(state, ctx, playerIds);
     updateVehicles(state, ctx);

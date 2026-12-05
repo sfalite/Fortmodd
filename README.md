@@ -1,8 +1,18 @@
-# Fortmodd v31 — PixiJS Terrain & Biome Rendering Fix
+# Fortmodd v32 — PixiJS Rendering Performance Update
 
-**Build v0.31 — fixes the terrain render pass by removing PixiJS-incompatible clipping masks from the ocean/land/biome layer, while preserving the v30 CSP and Quick Play fixes.**
+**Build v0.32 — caches static terrain into PixiJS texture chunks, reduces per-frame graphics work, caps high-DPI rendering cost, and keeps the v31 terrain fix plus v30 CSP/Quick Play fixes.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
+
+## v32 rendering performance update
+
+- **Cached static terrain chunks:** the island base, biomes, grass flecks, roads and shoreline are rasterized once per visible 1024×1024 world chunk into a half-resolution offscreen canvas, then rendered by PixiJS as texture sprites. The animated ocean stays dynamic below the land layer. This replaces repeated per-frame reconstruction of hundreds of ground/biome/road graphics with a small number of cached sprites.
+- **Automatic cache refresh:** chunk textures are invalidated if the procedural biome or road layout changes, so a new map is not stuck showing stale terrain.
+- **Lower GPU pixel cost:** PixiJS backing-buffer resolution is capped at 1.35× instead of 2× on high-DPI screens, keeping anti-aliasing enabled while reducing the number of rendered pixels.
+- **Less geometry and gradient work:** quadratic and cubic curve tessellation is reduced, radial-gradient approximations use 10 rings instead of 24, and ocean waves use a wider spacing. Biome flecks and grass specks are reduced slightly in the cached ground to preserve detail while reducing draw work.
+- **Text and sprite reuse:** repeated Canvas-style text measurements are cached, pooled text only changes when content/style changes, and reused sprites only replace textures when the texture differs. Duplicate re-adds of text and sprites were removed.
+- **Visual tradeoff:** the cached ground texture uses half resolution to reduce memory and upload bandwidth; buildings, actors, vehicles, the HUD, effects and other dynamic objects remain rendered by PixiJS at the active renderer resolution. The first visit to a terrain chunk may briefly cost more while its cache is built; later frames reuse the texture.
+- **Validation limits:** local TypeScript checks with temporary SDK declarations, JSON parsing, and ZIP integrity checks passed. No live modd.io FPS measurement or official `npx moddio test` was available here, so the FPS improvement is an engineering optimization, not a measured benchmark claim.
 
 ## v30 startup hotfix
 
@@ -268,6 +278,14 @@ This release includes additional virtual weapon classes, projectile blast effect
 - No GitHub changes are made by this ZIP update.
 
 
+## v32 — PixiJS rendering performance optimization
+
+- Baked static terrain, biome coloring/detail, roads, and shoreline into on-demand, half-resolution map chunks; PixiJS renders each visible chunk as a cached texture sprite.
+- Kept animated ocean waves dynamic beneath the transparent cached land chunks.
+- Reduced high-DPI rendering resolution, curve segment counts, gradient rings, ocean wave density, repeated text measurement, and unnecessary Text/Sprite updates.
+- Validation status is recorded in `V32-VALIDATION.md`; real in-game FPS still needs to be measured in the modd.io browser runtime.
+
+
 ## v31 — PixiJS terrain and biome rendering fix
 
 - Removed the two Canvas clipping operations from the main terrain render pass. The PixiJS compatibility adapter's mask behavior could suppress the land/biome layer in the modd.io renderer.
@@ -276,3 +294,14 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Restricted procedural grass tiles to the safe interior bounds (`LAND_MARGIN` through world bounds minus `LAND_MARGIN`) so removing the clip does not paint the tile pattern over the ocean edge.
 - The PixiJS 8 scene renderer, `pixi.js/unsafe-eval` compatibility import, Rapier 2D simulation and Quick Play fix remain unchanged.
 - Validation: the source change is localized to `drawGround`; package metadata and archive integrity are checked. A real modd.io browser render is still required to confirm the actual visual result; it has not been run in this environment.
+
+
+## v33 — Menu, Sandstorm & City Cleanup
+
+- PixiJS canvas now clears with transparency so the CSS scenic menu backdrop remains visible while no match snapshot is active.
+- Menu backdrop now has an ocean/island/shoreline treatment instead of a nearly black blank canvas.
+- Sandstorm uses a translucent blue environmental tint while dust particles remain sandy-colored.
+- New maps generate teleport platforms only; city traffic lights and gates are removed from rendering and simulation, including old room snapshots.
+- Rapier physics and the existing PixiJS rendering pipeline are retained.
+
+Validation note: this patch is checked locally for source structure, JSON validity, TypeScript diagnostics where available, and ZIP integrity; it has not been run in a live modd.io room here.
