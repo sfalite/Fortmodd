@@ -85,3 +85,34 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .region-actions { justify-content: flex-start; }
   .menu-primary-actions > button { flex: 1; min-width: 110px; }
 }
+
+.settings-toggle {
+  position: absolute; z-index: 5; top: 16px; right: 16px; border: 1px solid rgba(255,255,255,.25);
+  border-radius: 10px; padding: 10px 14px; background: rgba(18,37,24,.88); color: #fff5c4;
+  font: 900 11px system-ui; letter-spacing: .1em; cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,.18);
+}
+.settings-overlay { z-index: 20; }
+.settings-panel { width: min(460px, 100%); max-height: min(90dvh, 650px); overflow-y: auto; }
+.volume-row {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 14px;
+  padding: 12px 13px; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; background: rgba(0,0,0,.16);
+  color: #eff5e9; font-size: 12px; font-weight: 800;
+}
+.volume-row output { color: #f3d15a; font-variant-numeric: tabular-nums; }
+.volume-row input { grid-column: 1 / -1; width: 100%; accent-color: #f3d15a; cursor: pointer; }
+.settings-actions { display: flex; gap: 9px; justify-content: space-between; }
+.settings-actions button { flex: 1; }
+.spectator-controls {
+  position: absolute; z-index: 4; left: 50%; top: 119px; transform: translateX(-50%); display: flex; align-items: center;
+  gap: 8px; max-width: calc(100% - 24px); padding: 7px; border: 1px solid rgba(255,255,255,.17); border-radius: 12px;
+  background: rgba(11,25,18,.91); box-shadow: 0 9px 28px rgba(0,0,0,.25); color: #f4e8a7;
+}
+.spectator-controls span { min-width: 100px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 10px; font-weight: 900; letter-spacing: .06em; }
+.spectator-button { border: 1px solid rgba(255,255,255,.14); border-radius: 7px; padding: 8px 9px; background: rgba(255,255,255,.08); color: #eef5e9; font: 800 9px system-ui; cursor: pointer; white-space: nowrap; }
+.spectator-button:hover { filter: brightness(1.15); }
+@media (max-width: 600px) {
+  .settings-toggle { top: 49px; right: 8px; padding: 8px 10px; }
+  .spectator-controls { top: 119px; gap: 5px; padding: 5px; }
+  .spectator-controls span { min-width: 66px; max-width: 105px; font-size: 8px; }
+  .spectator-button { padding: 7px 6px; font-size: 8px; }
+}

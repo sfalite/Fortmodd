@@ -1,6 +1,5 @@
 import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchRoom } from '@moddio/client/browser';
 import { PixiCanvasContext } from './pixi-renderer';
-import { Sound, sound } from '@pixi/sound';
 
 const WORLD_W = 6000;
 const WORLD_H = 4500;
@@ -24,6 +23,21 @@ const quickPlayButton = document.querySelector<HTMLButtonElement>('#quick-play')
 const returnMatchButton = document.querySelector<HTMLButtonElement>('#return-match');
 const refreshServersButton = document.querySelector<HTMLButtonElement>('#refresh-servers');
 const menuToggleButton = document.querySelector<HTMLButtonElement>('#open-menu');
+const gameSettingsButton = document.querySelector<HTMLButtonElement>('#game-settings');
+const settingsOverlay = document.querySelector<HTMLDivElement>('#settings-overlay');
+const openSettingsMenuButton = document.querySelector<HTMLButtonElement>('#open-settings-menu');
+const settingsCloseButton = document.querySelector<HTMLButtonElement>('#settings-close');
+const audioMuteButton = document.querySelector<HTMLButtonElement>('#audio-mute');
+const audioMasterSlider = document.querySelector<HTMLInputElement>('#audio-master');
+const audioWeaponsSlider = document.querySelector<HTMLInputElement>('#audio-weapons');
+const audioEffectsSlider = document.querySelector<HTMLInputElement>('#audio-effects');
+const audioMasterOutput = document.querySelector<HTMLOutputElement>('#audio-master-value');
+const audioWeaponsOutput = document.querySelector<HTMLOutputElement>('#audio-weapons-value');
+const audioEffectsOutput = document.querySelector<HTMLOutputElement>('#audio-effects-value');
+const spectatorControls = document.querySelector<HTMLDivElement>('#spectator-controls');
+const spectatorTargetName = document.querySelector<HTMLSpanElement>('#spectator-target-name');
+const spectatorPrevButton = document.querySelector<HTMLButtonElement>('#spectator-prev');
+const spectatorNextButton = document.querySelector<HTMLButtonElement>('#spectator-next');
 if (!canvas) throw new Error('Fortmodd could not find its canvas.');
 // PixiJS now renders every world and HUD drawing command to the actual game canvas.
 // The compatibility context translates the existing Canvas-style drawing routines into Pixi display objects.
@@ -67,6 +81,7 @@ let simFramesSinceSample = 0;
 let displayedSimHz = 0;
 let lastRenderCounts = { obstacles: 0, loot: 0, walls: 0, players: 0, vehicles: 0, npcs: 0 };
 let latestGameState: GameState | null = null;
+let spectatorTargetId: string | null = null;
 let pendingReloadFrames = 0;
 let pendingDropFrames = 0;
 let pendingPickupFrames = 0;
@@ -229,6 +244,7 @@ type Player = {
   reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
   careerProfile?: CareerProfile; careerLoaded?: boolean; disconnected?: boolean;
+  lastAttackerId?: string | null; lastDamageX?: number; lastDamageY?: number; lastDamageCritical?: boolean;
 };
 type BiomeKind = 'grassland' | 'desert' | 'snow' | 'forest' | 'wetlands';
 type BiomeRegion = { id: string; kind: Exclude<BiomeKind, 'grassland'>; x: number; y: number; rx: number; ry: number; rotation: number };
@@ -242,12 +258,12 @@ type CityDevice = { id: string; kind: 'lift'; x: number; y: number; w: number; h
 type PhysicsDiagnostics = { bodyCount: number; dynamicBodies: number; staticBodies: number; activeActors: number; vehicles: number; npcs: number; physicsProps: number; physicalDebris: number; updatedFrame: number };
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary'; ammo?: number; reserve?: number };
-type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' };
-type DynamicEvent = { id: string; kind: 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
+type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' | 'elite' };
+type DynamicEvent = { id: string; kind: 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type PointOfInterest = { id: string; name: string; kind: 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield'; x: number; y: number; radius: number };
 type Vehicle = { id: string; kind: 'car' | 'truck' | 'bus' | 'boat'; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[] };
 type NPC = { id: string; name: string; kind: 'guard' | 'scout' | 'merchant'; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number };
-type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
+type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number; critical?: boolean };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type GameState = {
   players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[]; physicsProps?: PhysicsProp[]; cityDevices?: CityDevice[]; physicsDiagnostics?: PhysicsDiagnostics; fallenTrees?: FallenTree[]; pois?: PointOfInterest[]; vehicles?: Vehicle[]; npcs?: NPC[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
@@ -281,6 +297,111 @@ let correctionPhaseKey = '';
 let visualCorrectionCount = 0;
 let lastVisualCorrectionDistance = 0;
 let lastVisualCorrectionAt = 0;
+
+type PositionSnapshot = { at: number; frame: number; x: number; y: number; rotation: number | null; modeKey: string };
+const positionHistory = new Map<string, PositionSnapshot[]>();
+let positionHistoryPhaseKey = '';
+const POSITION_HISTORY_LIMIT = 12;
+
+function interpolationDelayMs(): number {
+  // A small jitter buffer adapts to measured RTT but is capped so the game never feels sluggish.
+  return Math.max(65, Math.min(125, 65 + (networkPingMs ?? 80) * 0.2));
+}
+
+function appendPositionSnapshot(key: string, entity: { x: number; y: number; angle?: number; aim?: number }, frame: number, now: number, modeKey: string, active: Set<string>): void {
+  active.add(key);
+  const history = positionHistory.get(key) ?? [];
+  const previous = history[history.length - 1];
+  if (previous && (previous.modeKey !== modeKey || frame < previous.frame)) history.length = 0;
+  const latest = history[history.length - 1];
+  if (latest && latest.frame === frame) {
+    latest.x = entity.x; latest.y = entity.y;
+    latest.rotation = typeof entity.aim === 'number' ? entity.aim : typeof entity.angle === 'number' ? entity.angle : null;
+    latest.at = now;
+  } else {
+    history.push({ at: now, frame, x: entity.x, y: entity.y, rotation: typeof entity.aim === 'number' ? entity.aim : typeof entity.angle === 'number' ? entity.angle : null, modeKey });
+  }
+  while (history.length > POSITION_HISTORY_LIMIT) history.shift();
+  positionHistory.set(key, history);
+}
+
+function capturePositionSnapshots(state: GameState, frame: number, now: number): void {
+  const phaseKey = `${state.phase}:${state.round}`;
+  if (phaseKey !== positionHistoryPhaseKey) { positionHistory.clear(); positionHistoryPhaseKey = phaseKey; }
+  const active = new Set<string>();
+  for (const player of Object.values(state.players ?? {})) {
+    const mode = `${!!player.eliminated}:${player.deadFrames > 0}:${!!player.inPlane}:${!!player.parachuting}:${player.vehicleId ?? ''}`;
+    appendPositionSnapshot(`player:${player.id}`, player, frame, now, mode, active);
+  }
+  for (const item of state.vehicles ?? []) appendPositionSnapshot(`vehicle:${item.id}`, item, frame, now, `${item.kind}:${item.driverId ?? ''}`, active);
+  for (const item of state.npcs ?? []) appendPositionSnapshot(`npc:${item.id}`, item, frame, now, `${item.kind}:${item.health <= 0}`, active);
+  for (const item of state.physicsProps ?? []) appendPositionSnapshot(`prop:${item.id}`, item, frame, now, item.kind, active);
+  for (const item of (state.debris ?? []).filter((candidate) => candidate.physicsBody !== undefined)) appendPositionSnapshot(`debris:${item.id}`, item, frame, now, String(item.physicsBody ?? ''), active);
+  if (state.plane?.active) appendPositionSnapshot('plane:main', state.plane, frame, now, 'active', active);
+  for (const key of Array.from(positionHistory.keys())) if (!active.has(key)) positionHistory.delete(key);
+}
+
+function interpolateAngle(a: number, b: number, t: number): number {
+  const delta = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  return a + delta * t;
+}
+
+function bufferedEntity<T extends { id: string; x: number; y: number; angle?: number; aim?: number }>(prefix: string, entity: T, modeKey: string, now: number): T {
+  const history = positionHistory.get(`${prefix}:${entity.id}`);
+  if (!history || history.length < 2 || history[history.length - 1].modeKey !== modeKey) return entity;
+  const targetAt = now - interpolationDelayMs();
+  if (targetAt < history[0].at || targetAt > history[history.length - 1].at) return entity;
+  let left = history[0];
+  let right = history[history.length - 1];
+  for (let i = 1; i < history.length; i += 1) {
+    if (history[i].at >= targetAt) { left = history[i - 1]; right = history[i]; break; }
+  }
+  const span = Math.max(1, right.at - left.at);
+  const t = Math.max(0, Math.min(1, (targetAt - left.at) / span));
+  const x = left.x + (right.x - left.x) * t;
+  const y = left.y + (right.y - left.y) * t;
+  const rotationKey = typeof entity.aim === 'number' ? 'aim' : typeof entity.angle === 'number' ? 'angle' : null;
+  const rotation = rotationKey && left.rotation !== null && right.rotation !== null
+    ? interpolateAngle(left.rotation, right.rotation, t)
+    : null;
+  const currentRotation = rotationKey ? entity[rotationKey] : undefined;
+  if (Math.abs(x - entity.x) < 0.01 && Math.abs(y - entity.y) < 0.01 && (rotation === null || typeof currentRotation !== 'number' || Math.abs(interpolateAngle(currentRotation, rotation, 1) - currentRotation) < 0.002)) return entity;
+  if (rotationKey && rotation !== null) return { ...entity, x, y, [rotationKey]: rotation } as T;
+  return { ...entity, x, y };
+}
+
+function mapBufferedCollection<T>(items: T[] | undefined, buffer: (item: T) => T): T[] | undefined {
+  if (!items?.length) return items;
+  let output: T[] | null = null;
+  for (let index = 0; index < items.length; index += 1) {
+    const next = buffer(items[index]);
+    if (next !== items[index]) { if (!output) output = items.slice(); output[index] = next; }
+  }
+  return output ?? items;
+}
+
+function stateForBufferedRendering(state: GameState, localId: string, now: number): GameState {
+  let players: Record<string, Player> | null = null;
+  for (const [id, player] of Object.entries(state.players ?? {})) {
+    if (id === localId) continue;
+    const mode = `${!!player.eliminated}:${player.deadFrames > 0}:${!!player.inPlane}:${!!player.parachuting}:${player.vehicleId ?? ''}`;
+    const buffered = bufferedEntity('player', player, mode, now);
+    if (buffered !== player) { if (!players) players = { ...state.players }; players[id] = buffered; }
+  }
+  const vehicles = mapBufferedCollection(state.vehicles, (item) => bufferedEntity('vehicle', item, `${item.kind}:${item.driverId ?? ''}`, now));
+  const npcs = mapBufferedCollection(state.npcs, (item) => bufferedEntity('npc', item, `${item.kind}:${item.health <= 0}`, now));
+  const physicsProps = mapBufferedCollection(state.physicsProps, (item) => bufferedEntity('prop', item, item.kind, now));
+  const debris = mapBufferedCollection(state.debris, (item) => item.physicsBody !== undefined ? bufferedEntity('debris', item, String(item.physicsBody ?? ''), now) : item);
+  let plane = state.plane;
+  if (state.plane?.active) {
+    const candidate = bufferedEntity('plane', { id: 'main', ...state.plane }, 'active', now);
+    if (candidate.x !== state.plane.x || candidate.y !== state.plane.y || candidate.angle !== state.plane.angle) {
+      plane = { ...state.plane, x: candidate.x, y: candidate.y, angle: candidate.angle };
+    }
+  }
+  if (!players && vehicles === state.vehicles && npcs === state.npcs && physicsProps === state.physicsProps && debris === state.debris && plane === state.plane) return state;
+  return { ...state, players: players ?? state.players, vehicles, npcs, physicsProps, debris, plane };
+}
 
 function correctionOffset(filter: { offsetX: number; offsetY: number; offsetAt: number }, now: number): { x: number; y: number } {
   const age = Math.max(0, now - filter.offsetAt);
@@ -326,6 +447,7 @@ function captureRenderCorrections(state: GameState): void {
   const now = performance.now();
   const frame = state.frame ?? 0;
   const phaseKey = `${state.phase}:${state.round}`;
+  capturePositionSnapshots(state, frame, now);
   if (phaseKey !== correctionPhaseKey) {
     playerVisualCorrections.clear();
     entityVisualCorrections.clear();
@@ -434,6 +556,7 @@ function smoothEntityCollection<T extends { id: string; x: number; y: number }>(
 }
 
 function makeStableRenderState(state: GameState, localId: string, now: number): GameState {
+  state = stateForBufferedRendering(state, localId, now);
   const planeOffset = state.plane?.active && planeVisualCorrection?.active
     ? correctionOffset(planeVisualCorrection, now)
     : { x: 0, y: 0 };
@@ -641,14 +764,42 @@ const rarityColors: Record<string, string> = { common: '#d4dfd1', uncommon: '#69
 const poiColors: Record<string, string> = { market: '#f3d15a', snow_town: '#c7ebff', forest_village: '#93e19b', desert_outpost: '#e9ba70', harbor: '#74d5ec', quarry: '#bbc2c8', research_site: '#c7a1ff', airfield: '#fff0a6' };
 
 type ShotSoundFamily = 'pistol' | 'rifle' | 'shotgun' | 'minigun';
-type AudioVoicePool = { alias: string; baseVolume: number; url: string };
+type AudioCategory = 'weapons' | 'effects';
+type AudioSettings = { master: number; weapons: number; effects: number; muted: boolean };
+const AUDIO_SETTINGS_KEY = 'fortmodd.audio-settings.v1';
+function loadAudioSettings(): AudioSettings {
+  try {
+    const stored = JSON.parse(localStorage.getItem(AUDIO_SETTINGS_KEY) ?? '{}') as Partial<AudioSettings>;
+    const clampVolume = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1;
+    return { master: clampVolume(stored.master), weapons: clampVolume(stored.weapons), effects: clampVolume(stored.effects), muted: stored.muted === true };
+  } catch { return { master: 1, weapons: 1, effects: 1, muted: false }; }
+}
+let audioSettings = loadAudioSettings();
+function persistAudioSettings(): void { try { localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(audioSettings)); } catch { /* storage can be disabled in private or embedded sessions */ } }
+type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number; baseVolume: number; url: string; category: AudioCategory };
+function effectiveAudioVolume(pool: Pick<AudioVoicePool, 'baseVolume' | 'category'>, attenuation = 1): number {
+  if (audioSettings.muted) return 0;
+  return Math.max(0, Math.min(1, pool.baseVolume * attenuation * audioSettings.master * audioSettings[pool.category]));
+}
 const weaponSoundFamily: Record<string, ShotSoundFamily> = {
-  pistol: 'pistol', heavy_pistol: 'pistol', rifle: 'rifle', smg: 'rifle', sniper: 'rifle',
-  burst: 'rifle', carbine: 'rifle', dmr: 'rifle', minigun: 'minigun', launcher: 'shotgun',
-  grenade: 'shotgun', energy_blaster: 'rifle', shotgun: 'shotgun',
+  pistol: 'pistol',
+  heavy_pistol: 'pistol',
+  rifle: 'rifle',
+  smg: 'rifle',
+  sniper: 'rifle',
+  burst: 'rifle',
+  carbine: 'rifle',
+  dmr: 'rifle',
+  minigun: 'minigun',
+  launcher: 'shotgun',
+  grenade: 'shotgun',
+  energy_blaster: 'rifle',
+  shotgun: 'shotgun',
 };
 
-// @pixi/sound 6 is the PixiJS 8-compatible sound backend. URLs are always relative to this client bundle.
+// Keep every asset URL literal and relative to client/main.ts. This is the URL
+// pattern used by the earlier working build, and lets the SDK bundler include
+// the files from the project's top-level assets/ folder.
 const weaponAudioUrls: Record<ShotSoundFamily, string> = {
   pistol: new URL('../assets/fire_pistol.mp3', import.meta.url).href,
   rifle: new URL('../assets/fire_rifle.mp3', import.meta.url).href,
@@ -657,57 +808,76 @@ const weaponAudioUrls: Record<ShotSoundFamily, string> = {
 };
 const reloadAudioUrl = new URL('../assets/reload.mp3', import.meta.url).href;
 const deathAudioUrl = new URL('../assets/man_scream1.mp3', import.meta.url).href;
-const itemPickupAudioUrl = new URL('../assets/item_pickup.wav', import.meta.url).href;
-const explosionAudioUrl = new URL('../assets/explosion.wav', import.meta.url).href;
 
-function makeAudioPool(alias: string, url: string, _voiceCount: number, baseVolume: number): AudioVoicePool {
-  sound.add(alias, { url, preload: true, volume: 1, singleInstance: false });
-  return { alias, baseVolume, url };
+function makeAudioPool(url: string, voiceCount: number, baseVolume: number, category: AudioCategory): AudioVoicePool {
+  const voices = Array.from({ length: voiceCount }, () => {
+    const audio = new Audio(url);
+    audio.preload = 'auto';
+    audio.volume = audioSettings.muted ? 0 : Math.max(0, Math.min(1, baseVolume * audioSettings.master * audioSettings[category]));
+    audio.addEventListener('error', () => {
+      console.error(`[Fortmodd audio] Failed to load ${url}; media error code: ${audio.error?.code ?? 'unknown'}.`);
+    });
+    audio.load();
+    return audio;
+  });
+  return { voices, cursor: 0, baseVolume, url, category };
 }
+
 const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
-  pistol: makeAudioPool('fortmodd:pistol', weaponAudioUrls.pistol, 3, 0.42),
-  rifle: makeAudioPool('fortmodd:rifle', weaponAudioUrls.rifle, 5, 0.30),
-  shotgun: makeAudioPool('fortmodd:shotgun', weaponAudioUrls.shotgun, 2, 0.42),
-  minigun: { alias: 'fortmodd:minigun-loop', baseVolume: 0.32, url: weaponAudioUrls.minigun },
+  pistol: makeAudioPool(weaponAudioUrls.pistol, 3, 0.42, 'weapons'),
+  rifle: makeAudioPool(weaponAudioUrls.rifle, 5, 0.3, 'weapons'),
+  shotgun: makeAudioPool(weaponAudioUrls.shotgun, 2, 0.42, 'weapons'),
+  // Dedicated looping voices are created only for active minigun shooters. Avoid preloading four unused duplicate loops.
+  minigun: { voices: [], cursor: 0, baseVolume: 0.32, url: weaponAudioUrls.minigun, category: 'weapons' },
 };
-const reloadSoundPool = makeAudioPool('fortmodd:reload', reloadAudioUrl, 3, 0.5);
-const deathSoundPool = makeAudioPool('fortmodd:death', deathAudioUrl, 4, 0.58);
-const itemPickupPool = makeAudioPool('fortmodd:item-pickup', itemPickupAudioUrl, 4, 0.45);
-const explosionPool = makeAudioPool('fortmodd:explosion', explosionAudioUrl, 4, 0.42);
+const reloadSoundPool = makeAudioPool(reloadAudioUrl, 3, 0.5, 'effects');
+const deathSoundPool = makeAudioPool(deathAudioUrl, 4, 0.58, 'effects');
+const itemPickupPool = makeAudioPool(new URL('../assets/item_pickup.wav', import.meta.url).href, 4, 0.45, 'effects');
+const explosionPool = makeAudioPool(new URL('../assets/explosion.wav', import.meta.url).href, 4, 0.42, 'effects');
 
-function logSoundFailure(url: string, error: unknown): void {
-  const name = error instanceof Error ? error.name : 'UnknownError';
-  console.error(`[Fortmodd @pixi/sound] Playback failed for ${url} (${name}).`, error);
-}
 function playSpatialSound(pool: AudioVoicePool, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
   const distance = Math.hypot(sourceX - listenerX, sourceY - listenerY);
   const maxDistance = 2600;
   if (!isLocalSource && distance > maxDistance) return;
   const attenuation = isLocalSource ? 1 : Math.pow(Math.max(0.05, 1 - distance / maxDistance), 1.12);
-  const volume = Math.max(0.04, Math.min(1, pool.baseVolume * attenuation));
+  const volume = effectiveAudioVolume(pool, attenuation);
+  if (volume <= 0.001 || pool.voices.length === 0) return;
+  const audio = pool.voices[pool.cursor];
+  pool.cursor = (pool.cursor + 1) % pool.voices.length;
   try {
-    const result = sound.play(pool.alias, { volume, loop: false, singleInstance: false });
-    if (result && typeof (result as Promise<unknown>).catch === 'function') {
-      void (result as Promise<unknown>).catch((error: unknown) => logSoundFailure(pool.url, error));
+    audio.pause();
+    try { audio.currentTime = 0; } catch { /* browser may still be loading metadata */ }
+    audio.volume = volume;
+    audio.muted = false;
+    const result = audio.play();
+    if (result && typeof result.catch === 'function') {
+      void result.catch((error: unknown) => {
+        const name = error instanceof Error ? error.name : 'UnknownError';
+        console.error(`[Fortmodd audio] Playback failed for ${pool.url} (${name}).`, error);
+      });
     }
-  } catch (error) { logSoundFailure(pool.url, error); }
+  } catch (error) {
+    console.error(`[Fortmodd audio] Could not play ${pool.url}.`, error);
+  }
 }
 
-function playWeaponShotSound(family: ShotSoundFamily, _ownerId: string, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
-  // The minigun is handled as a continuous loop per shooter below.
+
+function playWeaponShotSound(family: ShotSoundFamily, ownerId: string, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
+  // The minigun sample is a continuous firing loop, managed separately below so it
+  // starts with the first confirmed shot and stops shortly after the final shot.
   if (family === 'minigun') return;
   playSpatialSound(weaponSoundPools[family], sourceX, sourceY, listenerX, listenerY, isLocalSource);
 }
 
-type MinigunLoopVoice = { sound: Sound; instance: any | null; loading: boolean; lastFireAt: number; x: number; y: number; isLocalSource: boolean; lastPlayAttemptAt: number };
+type MinigunLoopVoice = { audio: HTMLAudioElement; lastFireAt: number; x: number; y: number; isLocalSource: boolean; lastPlayAttemptAt: number };
 const minigunLoopVoices = new Map<string, MinigunLoopVoice>();
 const MINIGUN_LOOP_RELEASE_MS = 240;
 
 function stopMinigunLoop(ownerId: string): void {
   const voice = minigunLoopVoices.get(ownerId);
   if (!voice) return;
-  try { voice.instance?.stop?.(); } catch { /* an instance may already have finished */ }
-  try { voice.sound.stop(); voice.sound.destroy(); } catch { /* teardown is best-effort */ }
+  voice.audio.pause();
+  try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
   minigunLoopVoices.delete(ownerId);
 }
 
@@ -719,8 +889,13 @@ function updateMinigunLoopSounds(firedOwners: Set<string>, players: Record<strin
     if (!player || weapon?.type !== 'minigun' || player.eliminated || player.deadFrames > 0 || player.health <= 0 || player.inPlane || player.parachuting) continue;
     let voice = minigunLoopVoices.get(ownerId);
     if (!voice) {
-      const minigunSound = Sound.from({ url: weaponAudioUrls.minigun, preload: true, loop: true, volume: 1 });
-      voice = { sound: minigunSound, instance: null, loading: false, lastFireAt: now, x: player.x, y: player.y, isLocalSource: ownerId === localId, lastPlayAttemptAt: -Infinity };
+      const audio = new Audio(weaponAudioUrls.minigun);
+      audio.preload = 'auto';
+      audio.loop = true;
+      audio.volume = 0;
+      audio.addEventListener('error', () => console.error(`[Fortmodd audio] Failed to load minigun loop ${weaponAudioUrls.minigun}.`));
+      audio.load();
+      voice = { audio, lastFireAt: now, x: player.x, y: player.y, isLocalSource: ownerId === localId, lastPlayAttemptAt: -Infinity };
       minigunLoopVoices.set(ownerId, voice);
     }
     voice.lastFireAt = now;
@@ -733,43 +908,38 @@ function updateMinigunLoopSounds(firedOwners: Set<string>, players: Record<strin
     const player = players[ownerId];
     const weapon = player?.weapons?.[Math.max(0, Math.min(2, player.activeSlot ?? 0))] ?? null;
     const stopped = !player || player.eliminated || player.deadFrames > 0 || player.health <= 0 || player.inPlane || player.parachuting || weapon?.type !== 'minigun' || now - voice.lastFireAt > MINIGUN_LOOP_RELEASE_MS;
-    if (stopped) { stopMinigunLoop(ownerId); continue; }
+    if (stopped) {
+      stopMinigunLoop(ownerId);
+      continue;
+    }
+
+    // Follow the current replicated/predicted position while the shooter keeps firing.
     voice.x = player.x;
     voice.y = player.y;
     const distance = Math.hypot(voice.x - listenerX, voice.y - listenerY);
     const maxDistance = 2600;
     const audible = voice.isLocalSource || distance <= maxDistance;
     const attenuation = voice.isLocalSource ? 1 : Math.pow(Math.max(0, 1 - distance / maxDistance), 1.12);
-    const loopVolume = Math.max(0, Math.min(1, weaponSoundPools.minigun.baseVolume * attenuation));
-    // Keep the parent sound at unity; volume is applied once to the per-shooter instance.
-    voice.sound.volume = 1;
-    if (audible && voice.instance && voice.instance.paused) {
-      try { voice.instance.volume = loopVolume; voice.instance.paused = false; } catch (error) { logSoundFailure(weaponAudioUrls.minigun, error); }
-    } else if (audible && !voice.instance && !voice.loading && now - voice.lastPlayAttemptAt >= 350) {
+    const loopVolume = effectiveAudioVolume(weaponSoundPools.minigun, attenuation);
+    voice.audio.volume = loopVolume;
+    if (loopVolume <= 0.001 && !voice.audio.paused) {
+      voice.audio.pause();
+      try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
+    } else if (audible && loopVolume > 0.001 && voice.audio.paused && now - voice.lastPlayAttemptAt >= 350) {
       voice.lastPlayAttemptAt = now;
-      voice.loading = true;
-      try {
-        const result = voice.sound.play({ loop: true, volume: loopVolume });
-        if (result && typeof (result as Promise<unknown>).then === 'function') {
-          void (result as Promise<any>).then((instance: any) => {
-            voice.loading = false;
-            if (minigunLoopVoices.get(ownerId) !== voice) { instance?.stop?.(); return; }
-            voice.instance = instance;
-            instance.volume = loopVolume;
-            const currentDistance = Math.hypot(voice.x - listenerX, voice.y - listenerY);
-            const stillAudible = voice.isLocalSource || currentDistance <= maxDistance;
-            if (!stillAudible) instance.paused = true;
-          }).catch((error: unknown) => { voice.loading = false; logSoundFailure(weaponAudioUrls.minigun, error); });
-        } else {
-          voice.loading = false;
-          voice.instance = result as any;
-          if (voice.instance) voice.instance.volume = loopVolume;
-        }
-      } catch (error) { voice.loading = false; logSoundFailure(weaponAudioUrls.minigun, error); }
-    } else if (!audible && voice.instance && !voice.instance.paused) {
-      try { voice.instance.paused = true; } catch { /* media may have ended */ }
+      try { voice.audio.currentTime = 0; } catch { /* metadata may still be loading */ }
+      const result = voice.audio.play();
+      if (result && typeof result.catch === 'function') {
+        void result.catch((error: unknown) => {
+          const name = error instanceof Error ? error.name : 'UnknownError';
+          console.error(`[Fortmodd audio] Minigun loop playback failed (${name}).`, error);
+        });
+      }
+    } else if (!audible && !voice.audio.paused) {
+      // Do not waste audio voices on shooters far outside the spatial hearing range.
+      voice.audio.pause();
+      try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
     }
-    if (voice.instance) voice.instance.volume = loopVolume;
   }
 }
 
@@ -902,6 +1072,45 @@ function updateGameAudio(state: GameState, localId: string): void {
   }
 }
 
+function syncAudioSettingsUI(): void {
+  if (audioMasterSlider) audioMasterSlider.value = String(Math.round(audioSettings.master * 100));
+  if (audioWeaponsSlider) audioWeaponsSlider.value = String(Math.round(audioSettings.weapons * 100));
+  if (audioEffectsSlider) audioEffectsSlider.value = String(Math.round(audioSettings.effects * 100));
+  if (audioMasterOutput) audioMasterOutput.value = `${Math.round(audioSettings.master * 100)}%`;
+  if (audioWeaponsOutput) audioWeaponsOutput.value = `${Math.round(audioSettings.weapons * 100)}%`;
+  if (audioEffectsOutput) audioEffectsOutput.value = `${Math.round(audioSettings.effects * 100)}%`;
+  if (audioMuteButton) { audioMuteButton.textContent = `MUTE AUDIO: ${audioSettings.muted ? 'ON' : 'OFF'}`; audioMuteButton.setAttribute('aria-pressed', String(audioSettings.muted)); }
+}
+
+function applyAudioSettings(): void {
+  persistAudioSettings();
+  syncAudioSettingsUI();
+  const pools = [weaponSoundPools.pistol, weaponSoundPools.rifle, weaponSoundPools.shotgun, weaponSoundPools.minigun, reloadSoundPool, deathSoundPool, itemPickupPool, explosionPool];
+  for (const pool of pools) for (const audio of pool.voices) audio.volume = effectiveAudioVolume(pool, 1);
+  for (const voice of minigunLoopVoices.values()) {
+    const distance = Math.hypot(voice.x - (latestGameState?.players?.[currentGame?.player ?? '']?.x ?? voice.x), voice.y - (latestGameState?.players?.[currentGame?.player ?? '']?.y ?? voice.y));
+    const attenuation = voice.isLocalSource ? 1 : Math.pow(Math.max(0, 1 - distance / 2600), 1.12);
+    voice.audio.volume = effectiveAudioVolume(weaponSoundPools.minigun, attenuation);
+  }
+}
+
+function installAudioSettingsControls(): void {
+  syncAudioSettingsUI();
+  const connect = (slider: HTMLInputElement | null, key: 'master' | 'weapons' | 'effects') => {
+    slider?.addEventListener('input', () => {
+      audioSettings = { ...audioSettings, [key]: Math.max(0, Math.min(1, Number(slider.value) / 100)) };
+      applyAudioSettings();
+    });
+  };
+  connect(audioMasterSlider, 'master'); connect(audioWeaponsSlider, 'weapons'); connect(audioEffectsSlider, 'effects');
+  audioMuteButton?.addEventListener('click', () => { audioSettings = { ...audioSettings, muted: !audioSettings.muted }; applyAudioSettings(); });
+  const open = () => { if (settingsOverlay) settingsOverlay.hidden = false; syncAudioSettingsUI(); };
+  openSettingsMenuButton?.addEventListener('click', open);
+  gameSettingsButton?.addEventListener('click', open);
+  settingsCloseButton?.addEventListener('click', () => { if (settingsOverlay) settingsOverlay.hidden = true; });
+  settingsOverlay?.addEventListener('click', (event: MouseEvent) => { if (event.target === settingsOverlay) settingsOverlay.hidden = true; });
+}
+
 function sampleRuntimeTelemetry(game: { inspect?: () => unknown }, countRenderedFrame = true): void {
   const now = performance.now();
   if (countRenderedFrame) {
@@ -920,7 +1129,8 @@ function sampleRuntimeTelemetry(game: { inspect?: () => unknown }, countRendered
     try {
       const inspection = game.inspect?.() as { report?: { pingMs?: number | null } } | undefined;
       const value = inspection?.report?.pingMs;
-      networkPingMs = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : null;
+      const measured = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(2000, value)) : null;
+      networkPingMs = measured === null ? null : networkPingMs === null ? Math.round(measured) : Math.round(networkPingMs * 0.72 + measured * 0.28);
     } catch {
       networkPingMs = null;
     }
@@ -1067,7 +1277,7 @@ function drawTelemetry(c: CanvasRenderingContext2D, width: number): void {
   const mh = mw * WORLD_H / WORLD_W;
   const x = width - mw - 23;
   // This panel sits directly below the minimap and its legend.
-  const y = 18 - 5 + mh + 86 + 6;
+  const y = 18 - 5 + mh + 116 + 6;
   const panelW = mw + 10;
   const panelH = 36;
   c.save();
@@ -1100,6 +1310,7 @@ function drawDebugOverlay(c: CanvasRenderingContext2D, state: GameState, width: 
     `PHYSICS ACTORS ${state.physicsDiagnostics?.activeActors ?? '--'}  PROPS ${state.physicsDiagnostics?.physicsProps ?? state.physicsProps?.length ?? 0}  FRAGMENTS ${state.physicsDiagnostics?.physicalDebris ?? '--'}`,
     `CITY DEVICES ${state.cityDevices?.length ?? 0}  TELEPORT PLATFORMS ONLY  F3 COLLISION VIEW`,
     `POSITION CORRECTIONS ${visualCorrectionCount}  LAST ${lastVisualCorrectionDistance.toFixed(1)}u / ${lastVisualCorrectionAt ? Math.round(performance.now() - lastVisualCorrectionAt) + 'ms ago' : 'none'}`,
+    `REMOTE INTERPOLATION ${Math.round(interpolationDelayMs())}ms BUFFER • PREDICT WORLD`,
   ];
   const boxW = Math.min(350, width - 24); const boxH = 18 + lines.length * 16;
   c.save(); c.fillStyle = 'rgba(4,12,8,.91)'; roundRect(c, 12, 150, boxW, boxH, 8); c.fill();
@@ -1665,16 +1876,21 @@ function drawObstacle(c: CanvasRenderingContext2D, obstacle: Obstacle): void {
 
 function drawChest(c: CanvasRenderingContext2D, chest: Chest): void {
   const supply = chest.kind === 'supply';
-  c.fillStyle = supply ? 'rgba(255,194,55,.25)' : 'rgba(36,49,27,.25)';
+  const elite = chest.kind === 'elite';
+  const glow = supply || elite;
+  const main = elite ? '#7b3db0' : supply ? '#b95828' : '#8d522d';
+  const lid = elite ? '#c084fc' : supply ? '#ffbb35' : '#c88739';
+  const trim = elite ? '#f1d5ff' : supply ? '#fff2a0' : '#f5d768';
+  c.fillStyle = elite ? 'rgba(195,127,255,.24)' : supply ? 'rgba(255,194,55,.25)' : 'rgba(36,49,27,.25)';
   c.fillRect(chest.x - 15, chest.y - 7, 30, 24);
-  c.fillStyle = supply ? '#b95828' : '#8d522d'; c.fillRect(chest.x - 14, chest.y - 13, 28, 23);
-  c.fillStyle = supply ? '#ffbb35' : '#c88739'; c.fillRect(chest.x - 14, chest.y - 13, 28, 7);
-  c.fillStyle = supply ? '#fff2a0' : '#f5d768'; c.fillRect(chest.x - 3, chest.y - 13, 6, 23); c.fillRect(chest.x - 14, chest.y - 4, 28, 4);
-  c.strokeStyle = supply ? '#ffed89' : '#70401f'; c.lineWidth = supply ? 2.5 : 2; c.strokeRect(chest.x - 14, chest.y - 13, 28, 23);
-  c.fillStyle = supply ? '#fff9d2' : '#fff2a2'; c.beginPath(); c.arc(chest.x, chest.y - 4, supply ? 4 : 3, 0, Math.PI * 2); c.fill();
-  if (supply) {
+  c.fillStyle = main; c.fillRect(chest.x - 14, chest.y - 13, 28, 23);
+  c.fillStyle = lid; c.fillRect(chest.x - 14, chest.y - 13, 28, 7);
+  c.fillStyle = trim; c.fillRect(chest.x - 3, chest.y - 13, 6, 23); c.fillRect(chest.x - 14, chest.y - 4, 28, 4);
+  c.strokeStyle = elite ? '#e9c7ff' : supply ? '#ffed89' : '#70401f'; c.lineWidth = glow ? 2.5 : 2; c.strokeRect(chest.x - 14, chest.y - 13, 28, 23);
+  c.fillStyle = glow ? '#fff9e4' : '#fff2a2'; c.beginPath(); c.arc(chest.x, chest.y - 4, glow ? 4 : 3, 0, Math.PI * 2); c.fill();
+  if (glow) {
     const pulse = (Math.sin(performance.now() * 0.004) + 1) / 2;
-    c.strokeStyle = `rgba(255,221,83,${0.32 + pulse * 0.45})`; c.lineWidth = 1.5;
+    c.strokeStyle = elite ? `rgba(211,155,255,${0.35 + pulse * 0.5})` : `rgba(255,221,83,${0.32 + pulse * 0.45})`; c.lineWidth = 1.5;
     c.beginPath(); c.arc(chest.x, chest.y - 1, 23 + pulse * 5, 0, Math.PI * 2); c.stroke();
   }
 }
@@ -1894,8 +2110,8 @@ function drawDebris(c: CanvasRenderingContext2D, piece: Debris): void {
 }
 
 function drawBullet(c: CanvasRenderingContext2D, bullet: Bullet): void {
-  c.strokeStyle = bullet.explosionRadius ? '#ffb85c' : '#fff4a1'; c.lineWidth = bullet.explosionRadius ? 3 : 2.5; c.beginPath(); c.moveTo(bullet.x - bullet.vx * .7, bullet.y - bullet.vy * .7); c.lineTo(bullet.x, bullet.y); c.stroke();
-  c.fillStyle = '#fff'; c.beginPath(); c.arc(bullet.x, bullet.y, bullet.explosionRadius ? 3 : 2.3, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = bullet.critical ? '#ffe077' : bullet.explosionRadius ? '#ffb85c' : '#fff4a1'; c.lineWidth = bullet.critical ? 3.6 : bullet.explosionRadius ? 3 : 2.5; c.beginPath(); c.moveTo(bullet.x - bullet.vx * .7, bullet.y - bullet.vy * .7); c.lineTo(bullet.x, bullet.y); c.stroke();
+  c.fillStyle = bullet.critical ? '#ffd76a' : '#fff'; c.beginPath(); c.arc(bullet.x, bullet.y, bullet.explosionRadius ? 3 : 2.3, 0, Math.PI * 2); c.fill();
 }
 
 function drawExplosion(c: CanvasRenderingContext2D, explosion: Explosion): void {
@@ -2076,26 +2292,28 @@ function drawDynamicEvent(c: CanvasRenderingContext2D, state: GameState): void {
   if (!event) return;
   const time = state.frame ?? 0;
   const pulse = (Math.sin(time * 0.12) + 1) / 2;
-  if (event.kind === 'supply_drop') {
+  if (event.kind === 'supply_drop' || event.kind === 'elite_cache') {
+    const elite = event.kind === 'elite_cache';
+    const ringColor = elite ? 'rgba(196,140,255,.72)' : 'rgba(255,224,102,.55)';
     if (event.phase === 'incoming') {
       const span = Math.max(1, event.landFrame - event.startFrame);
       const progress = Math.max(0, Math.min(1, (state.roundFrame - event.startFrame) / span));
       const px = event.x - (1 - progress) * 520;
       const py = event.y - (1 - progress) * 300;
       c.save();
-      c.strokeStyle = 'rgba(255,224,102,.55)'; c.setLineDash([8, 7]); c.lineWidth = 3;
+      c.strokeStyle = ringColor; c.setLineDash([8, 7]); c.lineWidth = 3;
       c.beginPath(); c.moveTo(px, py); c.lineTo(event.x, event.y); c.stroke(); c.setLineDash([]);
-      c.fillStyle = 'rgba(255,220,112,.13)'; c.beginPath(); c.arc(event.x, event.y, 54 + pulse * 12, 0, Math.PI * 2); c.fill();
-      c.strokeStyle = 'rgba(255,225,113,.8)'; c.lineWidth = 2; c.beginPath(); c.arc(event.x, event.y, 39 + pulse * 5, 0, Math.PI * 2); c.stroke();
+      c.fillStyle = elite ? 'rgba(180,115,255,.15)' : 'rgba(255,220,112,.13)'; c.beginPath(); c.arc(event.x, event.y, 54 + pulse * 12, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = elite ? 'rgba(213,175,255,.9)' : 'rgba(255,225,113,.8)'; c.lineWidth = 2; c.beginPath(); c.arc(event.x, event.y, 39 + pulse * 5, 0, Math.PI * 2); c.stroke();
       // Simple parachute + crate, animated along a path that ends at the marked landing location.
       c.strokeStyle = '#f5f4dd'; c.lineWidth = 2; c.beginPath(); c.moveTo(px - 14, py + 2); c.lineTo(px - 8, py + 23); c.moveTo(px + 14, py + 2); c.lineTo(px + 8, py + 23); c.stroke();
       c.fillStyle = '#eaf7ff'; c.beginPath(); c.moveTo(px - 20, py + 2); c.quadraticCurveTo(px, py - 31, px + 20, py + 2); c.quadraticCurveTo(px, py - 8, px - 20, py + 2); c.fill();
       c.strokeStyle = '#8cb8d1'; c.lineWidth = 1.5; c.stroke();
-      c.fillStyle = '#bd5728'; c.fillRect(px - 10, py + 22, 20, 15); c.fillStyle = '#ffd35a'; c.fillRect(px - 2, py + 22, 4, 15); c.strokeStyle = '#ffe18a'; c.strokeRect(px - 10, py + 22, 20, 15);
+      c.fillStyle = elite ? '#7b3db0' : '#bd5728'; c.fillRect(px - 10, py + 22, 20, 15); c.fillStyle = elite ? '#e9c7ff' : '#ffd35a'; c.fillRect(px - 2, py + 22, 4, 15); c.strokeStyle = elite ? '#f0d9ff' : '#ffe18a'; c.strokeRect(px - 10, py + 22, 20, 15);
       c.restore();
       return;
     }
-    c.save(); c.strokeStyle = `rgba(255,214,70,${0.55 + pulse * 0.4})`; c.lineWidth = 3;
+    c.save(); c.strokeStyle = elite ? `rgba(202,150,255,${0.55 + pulse * 0.4})` : `rgba(255,214,70,${0.55 + pulse * 0.4})`; c.lineWidth = 3;
     c.beginPath(); c.arc(event.x, event.y, 64 + pulse * 14, 0, Math.PI * 2); c.stroke(); c.restore();
     return;
   }
@@ -2172,7 +2390,11 @@ function drawDynamicEventHud(c: CanvasRenderingContext2D, state: GameState, widt
   const event = state.dynamicEvent;
   if (!event || state.phase !== 'playing') return;
   let label = '';
-  if (event.kind === 'supply_drop') {
+  if (event.kind === 'elite_cache') {
+    if (event.phase === 'incoming') label = `ELITE CACHE IN ${Math.max(0, Math.ceil((event.landFrame - state.roundFrame) / 20))}s • RARE GEAR`;
+    else if (event.chestId && !state.chests.some((chest) => chest.id === event.chestId)) label = 'ELITE CACHE CLAIMED';
+    else label = 'ELITE CACHE LANDED • CONTEST THE PURPLE CHEST';
+  } else if (event.kind === 'supply_drop') {
     if (event.phase === 'incoming') label = `SUPPLY DROP IN ${Math.max(0, Math.ceil((event.landFrame - state.roundFrame) / 20))}s`;
     else if (event.chestId && !state.chests.some((chest) => chest.id === event.chestId)) label = 'SUPPLY DROP CLAIMED';
     else label = 'SUPPLY DROP LANDED • OPEN THE GOLDEN CHEST';
@@ -2184,14 +2406,140 @@ function drawDynamicEventHud(c: CanvasRenderingContext2D, state: GameState, widt
   else label = `FOG BANK • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   const cardW = Math.min(340, width - 24); const x = (width - cardW) / 2; const y = 42;
   c.save(); c.fillStyle = 'rgba(14,28,21,.90)'; roundRect(c, x, y, cardW, 26, 7); c.fill();
-  c.strokeStyle = event.kind === 'loot_surge' ? 'rgba(122,255,177,.8)' : event.kind === 'snowfall' ? 'rgba(199,234,255,.8)' : event.kind === 'sandstorm' ? 'rgba(232,194,124,.8)' : 'rgba(255,218,97,.8)';
+  c.strokeStyle = event.kind === 'elite_cache' ? 'rgba(209,164,255,.9)' : event.kind === 'loot_surge' ? 'rgba(122,255,177,.8)' : event.kind === 'snowfall' ? 'rgba(199,234,255,.8)' : event.kind === 'sandstorm' ? 'rgba(232,194,124,.8)' : 'rgba(255,218,97,.8)';
   c.lineWidth = 1.5; roundRect(c, x, y, cardW, 26, 7); c.stroke();
   c.fillStyle = '#f5f5e8'; c.font = '800 10px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(label, width / 2, y + 13, cardW - 16);
   c.restore();
 }
 
+type FloatingDamageText = { id: number; x: number; y: number; text: string; color: string; createdAt: number; duration: number };
+type KillFeedEntry = { id: number; text: string; color: string; createdAt: number };
+type CombatPlayerSnapshot = { total: number; shield: number; eliminated: boolean };
+const floatingDamageTexts: FloatingDamageText[] = [];
+const killFeedEntries: KillFeedEntry[] = [];
+const combatPlayerSnapshots = new Map<string, CombatPlayerSnapshot>();
+let combatFeedbackRoundKey = '';
+let combatFeedbackSequence = 0;
+let damageDirectionIndicator: { angle: number; until: number; critical: boolean } | null = null;
+
+function updateCombatFeedback(state: GameState, localId: string): void {
+  const roundKey = `${state.round}`;
+  if (roundKey !== combatFeedbackRoundKey) {
+    combatFeedbackRoundKey = roundKey;
+    combatPlayerSnapshots.clear(); floatingDamageTexts.length = 0; killFeedEntries.length = 0; damageDirectionIndicator = null;
+  }
+  const now = performance.now();
+  const currentIds = new Set<string>();
+  for (const [id, player] of Object.entries(state.players ?? {})) {
+    currentIds.add(id);
+    const total = Math.max(0, player.health ?? 0) + Math.max(0, player.shield ?? 0);
+    const previous = combatPlayerSnapshots.get(id);
+    if (previous) {
+      const amount = Math.round(previous.total - total);
+      if (amount >= 2 && !player.eliminated) {
+        const critical = !!player.lastDamageCritical;
+        floatingDamageTexts.push({ id: ++combatFeedbackSequence, x: player.x, y: player.y - 18, text: critical ? `CRIT -${amount}` : `-${amount}`, color: critical ? '#ffd86b' : (player.shield < previous.shield ? '#79d8ff' : '#ff9a91'), createdAt: now, duration: critical ? 1250 : 950 });
+        if (id === localId && typeof player.lastDamageX === 'number' && typeof player.lastDamageY === 'number') {
+          damageDirectionIndicator = { angle: Math.atan2(player.lastDamageY - player.y, player.lastDamageX - player.x), until: now + 900, critical };
+        }
+      }
+      if (!previous.eliminated && !!player.eliminated) {
+        const killer = player.lastAttackerId ? state.players[player.lastAttackerId] : undefined;
+        let text: string;
+        let color = '#f0d889';
+        if (id === localId && killer) { text = `YOU WERE ELIMINATED BY ${killer.name}`; color = '#ff9b92'; }
+        else if (killer?.id === localId) { text = `YOU ELIMINATED ${player.name}`; color = '#9ef0a7'; }
+        else text = `${killer?.name ?? 'THE STORM'} ELIMINATED ${player.name}`;
+        killFeedEntries.unshift({ id: ++combatFeedbackSequence, text, color, createdAt: now });
+      }
+    }
+    combatPlayerSnapshots.set(id, { total, shield: player.shield ?? 0, eliminated: !!player.eliminated });
+  }
+  for (const id of Array.from(combatPlayerSnapshots.keys())) if (!currentIds.has(id)) combatPlayerSnapshots.delete(id);
+  while (floatingDamageTexts.length > 36) floatingDamageTexts.shift();
+  while (killFeedEntries.length > 5) killFeedEntries.pop();
+  for (let i = floatingDamageTexts.length - 1; i >= 0; i -= 1) if (now - floatingDamageTexts[i].createdAt > floatingDamageTexts[i].duration) floatingDamageTexts.splice(i, 1);
+  for (let i = killFeedEntries.length - 1; i >= 0; i -= 1) if (now - killFeedEntries[i].createdAt > 8500) killFeedEntries.splice(i, 1);
+}
+
+function drawCombatFloatingTexts(c: CanvasRenderingContext2D, now: number): void {
+  for (const label of floatingDamageTexts) {
+    const age = now - label.createdAt;
+    const progress = Math.max(0, Math.min(1, age / label.duration));
+    c.save(); c.globalAlpha = 1 - progress; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.font = label.text.startsWith('CRIT') ? '1000 15px system-ui' : '900 13px system-ui';
+    const textY = label.y - progress * 32;
+    // The Pixi Canvas adapter implements fillText but not strokeText; a four-way dark underprint gives the label a readable outline.
+    c.fillStyle = 'rgba(22,19,14,.9)';
+    c.fillText(label.text, label.x - 1, textY); c.fillText(label.text, label.x + 1, textY);
+    c.fillText(label.text, label.x, textY - 1); c.fillText(label.text, label.x, textY + 1);
+    c.fillStyle = label.color; c.fillText(label.text, label.x, textY); c.restore();
+  }
+}
+
+function drawKillFeed(c: CanvasRenderingContext2D, width: number, now: number): void {
+  const maxEntries = width < 380 ? 1 : width < 520 ? 3 : 4;
+  const visible = killFeedEntries.filter((entry) => now - entry.createdAt < 8500).slice(0, maxEntries);
+  if (!visible.length) return;
+  const requestedWidth = width < 380 ? 140 : width < 520 ? 190 : 286;
+  const cardW = Math.min(requestedWidth, width - 20);
+  const x = width - cardW - 12;
+  const miniMapWidth = width < 520 ? 128 : 174;
+  const miniMapHeight = miniMapWidth * WORLD_H / WORLD_W;
+  // Keep the feed below both the minimap and its FPS/ping panel.
+  const y = 18 - 5 + miniMapHeight + 116 + 6 + 36 + 10;
+  c.save();
+  visible.forEach((entry, index) => {
+    const age = now - entry.createdAt;
+    const alpha = age > 6500 ? Math.max(0.15, 1 - (age - 6500) / 2000) : 1;
+    const cardY = y + index * 28;
+    c.globalAlpha = alpha; c.fillStyle = 'rgba(10,20,15,.82)'; roundRect(c, x, cardY, cardW, 23, 5); c.fill();
+    c.fillStyle = entry.color; c.fillRect(x, cardY + 4, 3, 15);
+    c.fillStyle = '#f2f3e9'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.font = '800 9px system-ui'; c.fillText(entry.text, x + 9, cardY + 11.5, cardW - 17);
+  });
+  c.restore();
+}
+
+function drawDamageDirectionIndicator(c: CanvasRenderingContext2D, width: number, height: number, now: number): void {
+  if (!damageDirectionIndicator || now >= damageDirectionIndicator.until) return;
+  const remaining = (damageDirectionIndicator.until - now) / 900;
+  const angle = damageDirectionIndicator.angle;
+  const x = width / 2 + Math.cos(angle) * 77;
+  const y = height / 2 + Math.sin(angle) * 77;
+  c.save(); c.globalAlpha = Math.min(1, remaining * 1.5); c.translate(x, y); c.rotate(angle);
+  c.fillStyle = damageDirectionIndicator.critical ? '#ffd86b' : '#ff6e68';
+  c.beginPath(); c.moveTo(16, 0); c.lineTo(-8, -7); c.lineTo(-5, 0); c.lineTo(-8, 7); c.closePath(); c.fill(); c.restore();
+}
+
+function syncSpectatorControls(state: GameState, localId: string): void {
+  const local = state.players?.[localId];
+  const active = !!local?.eliminated && state.phase !== 'waiting' && state.phase !== 'countdown';
+  if (spectatorControls) spectatorControls.hidden = !active;
+  if (!active) { spectatorTargetId = null; return; }
+  const live = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  if (!live.length) { if (spectatorTargetName) spectatorTargetName.textContent = 'NO PLAYERS LEFT'; if (spectatorPrevButton) spectatorPrevButton.disabled = true; if (spectatorNextButton) spectatorNextButton.disabled = true; spectatorTargetId = null; return; }
+  if (!live.some((candidate) => candidate.id === spectatorTargetId)) spectatorTargetId = live.find((candidate) => candidate.id === state.winnerId)?.id ?? live[0].id;
+  const target = live.find((candidate) => candidate.id === spectatorTargetId) ?? live[0];
+  if (spectatorTargetName) spectatorTargetName.textContent = `WATCHING ${target.name}`;
+  if (spectatorPrevButton) spectatorPrevButton.disabled = live.length < 2;
+  if (spectatorNextButton) spectatorNextButton.disabled = live.length < 2;
+}
+
+function cycleSpectatorTarget(direction: number): void {
+  const state = latestGameState;
+  const localId = currentGame?.player;
+  if (!state || !localId || !state.players?.[localId]?.eliminated) return;
+  const live = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  if (!live.length) return;
+  const currentIndex = live.findIndex((candidate) => candidate.id === spectatorTargetId);
+  const startIndex = currentIndex < 0 ? 0 : currentIndex;
+  spectatorTargetId = live[(startIndex + direction + live.length) % live.length].id;
+  syncSpectatorControls(state, localId);
+}
+
 const minimapLegend = [
   { kind: 'chest', label: 'Chest', color: '#ffe16b' },
+  { kind: 'elite', label: 'Elite cache', color: '#d49cff' },
   { kind: 'building', label: 'Buildings', color: '#d68d55' },
   { kind: 'warehouse', label: 'Warehouse', color: '#a9b6bd' },
   { kind: 'tree', label: 'Tree', color: '#214b2d' },
@@ -2274,7 +2622,7 @@ function getMinimapBase(state: GameState, mw: number, mh: number): HTMLCanvasEle
   for (const chest of chests) {
     const mx = (chest.x / WORLD_W) * mw;
     const my = (chest.y / WORLD_H) * mh;
-    m.fillStyle = '#ffe16b'; m.fillRect(mx - 1.55, my - 1.55, 3.1, 3.1);
+    m.fillStyle = chest.kind === 'elite' ? '#d49cff' : chest.kind === 'supply' ? '#ffe16b' : '#ffe16b'; m.fillRect(mx - 1.55, my - 1.55, 3.1, 3.1);
     m.strokeStyle = 'rgba(63,45,14,.9)'; m.lineWidth = .45; m.strokeRect(mx - 1.55, my - 1.55, 3.1, 3.1);
   }
   minimapBaseCache = { key, canvas };
@@ -2319,7 +2667,7 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
     const eventY = event.y + ((event.endY ?? event.y) - event.y) * eventProgress;
     const ex = x + (eventX / WORLD_W) * mw;
     const ey = y + (eventY / WORLD_H) * mh;
-    c.strokeStyle = event.kind === 'loot_surge' ? '#7dffb0' : event.kind === 'snowfall' ? '#c8edff' : event.kind === 'sandstorm' ? '#f0c47a' : '#ffdf66';
+    c.strokeStyle = event.kind === 'elite_cache' ? '#d49cff' : event.kind === 'loot_surge' ? '#7dffb0' : event.kind === 'snowfall' ? '#c8edff' : event.kind === 'sandstorm' ? '#f0c47a' : '#ffdf66';
     c.lineWidth = 1.5; c.beginPath(); c.arc(ex, ey, event.kind === 'sandstorm' || event.kind === 'snowfall' ? event.radius / WORLD_W * mw : 3.5, 0, Math.PI * 2); c.stroke();
     c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(ex, ey, 2.2, 0, Math.PI * 2); c.fill();
   }
@@ -2534,7 +2882,7 @@ function draw(state: GameState, playerId: string): void {
   canvas!.style.cursor = canUseCrosshair ? 'none' : 'default';
   const livePlayers = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0);
   const spectateTarget = player?.eliminated
-    ? ((state.winnerId && state.players[state.winnerId]) || livePlayers[0])
+    ? (livePlayers.find((candidate) => candidate.id === spectatorTargetId) || livePlayers.find((candidate) => candidate.id === state.winnerId) || livePlayers[0])
     : undefined;
   const cameraPlayer = spectateTarget || player;
   const camX = cameraPlayer?.x ?? WORLD_W / 2;
@@ -2601,12 +2949,15 @@ function draw(state: GameState, playerId: string): void {
   drawPhysicsShapes(ctx!, state);
   if (buildModeActive && state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0 && !player.inPlane && !player.parachuting) drawBuildPreview(ctx!, state, player, width, height, camX, camY, zoom);
   for (const flash of muzzleFlashes) if (isWorldPointVisible(viewport, flash.x, flash.y, 48)) drawMuzzleFlash(ctx!, flash);
+  drawCombatFloatingTexts(ctx!, performance.now());
   ctx!.restore();
 
   drawWeatherOverlay(ctx!, state, camX, camY, width, height);
   drawMinimap(ctx!, state, playerId, width);
   drawTelemetry(ctx!, width);
   drawDynamicEventHud(ctx!, state, width);
+  drawKillFeed(ctx!, width, performance.now());
+  drawDamageDirectionIndicator(ctx!, width, height, performance.now());
   drawDebugOverlay(ctx!, state, width);
   if (state.phase === 'playing') {
     if (player && !player.eliminated) drawHud(ctx!, state, player, width, height);
@@ -2850,6 +3201,7 @@ async function startGame(): Promise<void> {
   if (currentGame) return;
   currentGame = await playInWorker({ input: getInput });
   if (menuToggleButton) menuToggleButton.hidden = false;
+  if (gameSettingsButton) gameSettingsButton.hidden = false;
   setMenuVisibility(false);
   if (!renderLoopStarted) {
     renderLoopStarted = true;
@@ -2858,6 +3210,8 @@ async function startGame(): Promise<void> {
   currentGame.onFrame(({ state, self }) => {
     const merged = mergeSelf(state, self, 'players', currentGame!.player) as GameState;
     latestGameState = merged;
+    updateCombatFeedback(merged, currentGame!.player);
+    syncSpectatorControls(merged, currentGame!.player);
     updateCareerProgress(merged, currentGame!.player);
     updateSimulationTelemetry(merged);
     captureRenderCorrections(merged);
@@ -2871,8 +3225,18 @@ if (quickPlayButton) quickPlayButton.addEventListener('click', () => { void conn
 if (returnMatchButton) returnMatchButton.addEventListener('click', () => setMenuVisibility(false));
 if (refreshServersButton) refreshServersButton.addEventListener('click', () => { void refreshServerList(); });
 if (menuToggleButton) menuToggleButton.addEventListener('click', () => { void showServerMenu(false); });
+installAudioSettingsControls();
+spectatorPrevButton?.addEventListener('click', () => cycleSpectatorTarget(-1));
+spectatorNextButton?.addEventListener('click', () => cycleSpectatorTarget(1));
+window.addEventListener('keydown', (event: KeyboardEvent) => {
+  const local = latestGameState?.players?.[currentGame?.player ?? ''];
+  if (!local?.eliminated || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+  cycleSpectatorTarget(event.key === 'ArrowLeft' ? -1 : 1);
+  event.preventDefault();
+});
 window.addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key !== 'Escape') return;
+  if (settingsOverlay && !settingsOverlay.hidden) { settingsOverlay.hidden = true; event.preventDefault(); return; }
   if (buildModeActive) { buildModeActive = false; pendingBuildConfirmFrames = 0; event.preventDefault(); return; }
   if (!serverMenu?.hidden) {
     if (currentGame) setMenuVisibility(false);

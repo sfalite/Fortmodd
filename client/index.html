@@ -20,11 +20,29 @@
             <button id="quick-play" class="primary-button" type="button">QUICK PLAY</button>
             <button id="return-match" class="secondary-button" type="button" hidden>RETURN TO MATCH</button>
             <button id="refresh-servers" class="secondary-button" type="button">REFRESH SERVERS</button>
+            <button id="open-settings-menu" class="secondary-button" type="button">AUDIO SETTINGS</button>
           </div>
           <div id="menu-status" class="menu-status" role="status">Loading available modd.io servers…</div>
           <div id="server-list" class="server-list"></div>
           <div class="menu-footer">Bot opponents: Starta and Bothan with 1–2 human players; no bots with 3 or more.</div>
         </section>
+      </div>
+      <button id="game-settings" class="settings-toggle" type="button" hidden>SETTINGS ⚙</button>
+      <div id="settings-overlay" class="menu-overlay settings-overlay" hidden>
+        <section class="menu-panel settings-panel" aria-label="Fortmodd audio settings">
+          <div class="menu-heading"><span class="brand-mark large">♫</span><div><h1>AUDIO SETTINGS</h1><p>PERSONAL SOUND MIX</p></div></div>
+          <p class="menu-description">Changes are saved in this browser and apply immediately to nearby and local sounds.</p>
+          <label class="volume-row" for="audio-master"><span>Master volume</span><output id="audio-master-value">100%</output><input id="audio-master" type="range" min="0" max="100" step="5" value="100" /></label>
+          <label class="volume-row" for="audio-weapons"><span>Weapons</span><output id="audio-weapons-value">100%</output><input id="audio-weapons" type="range" min="0" max="100" step="5" value="100" /></label>
+          <label class="volume-row" for="audio-effects"><span>Gameplay effects</span><output id="audio-effects-value">100%</output><input id="audio-effects" type="range" min="0" max="100" step="5" value="100" /></label>
+          <div class="settings-actions"><button id="audio-mute" class="secondary-button" type="button">MUTE AUDIO: OFF</button><button id="settings-close" class="primary-button" type="button">DONE</button></div>
+          <p class="menu-footer">Weapon audio includes pistols, rifles, shotguns and the continuous minigun loop. Gameplay effects include reloads, pickups, explosions and death sounds.</p>
+        </section>
+      </div>
+      <div id="spectator-controls" class="spectator-controls" hidden>
+        <button id="spectator-prev" class="spectator-button" type="button" aria-label="Spectate previous player">◀ PREVIOUS</button>
+        <span id="spectator-target-name">SPECTATING</span>
+        <button id="spectator-next" class="spectator-button" type="button" aria-label="Spectate next player">NEXT ▶</button>
       </div>
     </main>
     <script type="module" src="./main.js"></script>
