@@ -2556,9 +2556,7 @@ function finishReload(player: Player): void {
 }
 
 function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string, sourceX?: number, sourceY?: number, critical = false): void {
-  // Airborne players/bots are fully invulnerable until landing. This covers bullets,
-  // explosions, storm damage and NPC attacks because all player damage routes here.
-  if (target.eliminated || target.deadFrames > 0 || target.inPlane || target.parachuting) return;
+  if (target.eliminated || target.deadFrames > 0) return;
   const sourcePlayer = attackerId ? state.players[attackerId] : undefined;
   target.lastAttackerId = sourcePlayer && sourcePlayer.id !== target.id ? sourcePlayer.id : null;
   target.lastDamageCritical = critical;
