@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.45.0",
+  "version": "0.46.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd v45: large top-down light-red parachutes, descent-progress camera zoom, relative parachutist scaling, and airborne invulnerability.",
+  "description": "Fortmodd v46: deterministic bot navigation with PathFinding.js and Yuka; parachute behavior reverted to v44.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",

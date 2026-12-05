@@ -1,18 +1,21 @@
-# Fortmodd v45 — Top-Down Parachutes and Airborne Invulnerability
+# Fortmodd v46 — Bot Navigation AI (PathFinding.js + Yuka)
+
+**Current build.** This version is based on v44, so it restores the previous parachute visuals, camera zoom and damage behavior, without the v45 top-down red canopy, altitude-based camera zoom, relative airborne player scaling, or global airborne damage immunity. It preserves the v44 mouse-guided, faster 9-second descent, storm overlay, sound, Rapier physics, and the earlier gameplay features.
+
+## v46 — bot navigation libraries
+
+- Added **PathFinding.js 0.4.18** to plan grid-based routes around buildings, trees, rocks, other solid terrain, and player-built walls while the bots move toward loot, chests, and general objectives. The navigation grid is cached from deterministic map geometry and refreshed when geometry changes.
+- Added **Yuka 0.7.8** for fixed-step seek steering along navigation waypoints. Rapier remains authoritative for collisions and final movement; the AI libraries only decide the bots' requested movement direction.
+- Bots use PathFinding.js + Yuka both when approaching distant combat targets and when navigating toward loot/chests/objectives. Close-range strafing/retreat, target selection, aiming and firing decisions are preserved.
+- No Solo/Duo/Squad selection was added.
+- **Validation limits:** TypeScript, package manifests, JSON, navigation integration assertions, and ZIP integrity are checked locally. The official modd.io determinism test and an in-game multiplayer run remain to be performed.
+
+---
+
+# Fortmodd v44 — Blue Storm Overlay and Mouse-Guided Parachute
 
 **This is the current build.** It retains PixiJS 8, `@pixi/sound` 6.0.3, Rapier 2D, the v41 plane-passenger visual correction, v42 vehicle-contact damage safeguards, and the higher render resolution. No Solo/Duo/Squad mode selector was added.
 
-
-## v45 — Top-down parachute presentation and airborne invulnerability
-
-- **Large light-red top-down parachute:** replaces the small yellow side-like canopy with a large pale-red canopy viewed from above, with visible panel ribs and suspension lines above the player's body. The local player's canopy is deliberately large on screen.
-- **Dynamic parachute camera zoom:** when a player starts the descent, the camera begins at 2.2× the normal zoom and smoothly returns to the normal zoom as the 180-frame parachute timer counts down. Cursor-to-world conversion uses the same zoom so mouse steering stays aligned.
-- **Relative altitude for other parachutists:** during the local player's descent, other players/bots with less parachute time remaining render smaller (closer to the ground); those with more time remaining render larger (higher up). The scale is clamped to avoid extreme sizes.
-- **Airborne invulnerability:** the central damage function rejects damage while a player or bot is in the airplane or parachuting. Bullets, explosions, storm damage, vehicle impacts and NPC attacks therefore cannot damage airborne players. Normal damage resumes after landing.
-- Preserves the restored translucent blue storm, 9-second mouse-guided glide, PixiJS Sound 6.0.3, all v43 gameplay updates, Rapier 2D and `predict: 'world'`.
-- **Validation limits:** TypeScript static check with temporary ambient declarations, JSON checks, targeted source assertions and ZIP integrity are checked locally. No live browser rendering or modd.io multiplayer flight test was available.
-
----
 
 ## v44 — Storm overlay and parachute improvements
 

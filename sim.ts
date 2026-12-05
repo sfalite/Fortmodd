@@ -1,6 +1,8 @@
 import { defineSim } from '@moddio/sim';
 import RAPIER from '@dimforge/rapier2d-deterministic-compat';
 import { rapier } from '@moddio/sim/rapier';
+import * as PF from 'pathfinding';
+import * as YUKA from 'yuka';
 
 const WORLD_W = 6000;
 const WORLD_H = 4500;
@@ -34,6 +36,12 @@ const TWO_PI = Math.PI * 2;
 const VICTORY_FRAMES = 200; // 10-second winner HUD and countdown before the next round
 const STORM_START_FRAME = 600; // 30 seconds into each round
 const PARACHUTE_DURATION_FRAMES = 180; // 9 seconds of steerable landing time
+const BOT_NAV_TILE_SIZE = 48;
+const BOT_NAV_COLUMNS = Math.ceil(WORLD_W / BOT_NAV_TILE_SIZE);
+const BOT_NAV_ROWS = Math.ceil(WORLD_H / BOT_NAV_TILE_SIZE);
+const BOT_NAV_RADIUS = 18;
+const BOT_NAV_REPATH_FRAMES = 36;
+const BOT_NAV_REFRESH_MIN_FRAMES = 12;
 const ROUND_DURATION_FRAMES = 7200; // after 6 minutes, overtime storm damage forces a final survivor
 const MATCH_COUNTDOWN_FRAMES = 200; // 10-second countdown before the first match
 const PLAYER_COLOR_COUNT = 32;
@@ -112,6 +120,9 @@ type Player = {
   roundSurvivalFrames: number; roundLootCollected: number; roundDamageTaken: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number; vehicleId: string | null; physicsBody: number | null;
   cooldown: number; reloadFrames: number; reloading: boolean;
+  // Plain serializable navigation memory; Yuka runtime objects are created only for a single steering step.
+  aiNavPath?: number[][]; aiNavWaypointIndex?: number; aiNavTargetTileX?: number; aiNavTargetTileY?: number;
+  aiNavUpdatedFrame?: number; aiNavGeometryKey?: string; aiNavTargetKey?: string; aiSteerX?: number; aiSteerY?: number;
   careerProfile?: CareerProfileData; careerLoaded?: boolean; disconnected?: boolean;
 };
 
@@ -539,6 +550,207 @@ function positionBlocked(
     }
   }
   return false;
+}
+
+type BotNavDirection = { x: number; y: number; waypointX: number; waypointY: number };
+type BotNavCacheEntry = { key: string; grid: any };
+const botNavGridCache: BotNavCacheEntry[] = [];
+
+function botNavGeometryKey(state: FortmoddState): string {
+  // A compact deterministic FNV-1a signature invalidates the cache when walls or destructible geometry change.
+  let hash = 2166136261;
+  const add = (value: string | number): void => {
+    const text = String(value);
+    for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619) >>> 0;
+    hash = Math.imul(hash ^ 255, 16777619) >>> 0;
+  };
+  for (const obstacle of state.obstacles) {
+    add(obstacle.id); add(obstacle.kind); add(obstacle.x); add(obstacle.y);
+    add(obstacle.w ?? 0); add(obstacle.h ?? 0); add(obstacle.r ?? 0);
+    for (const part of obstacle.destroyedParts ?? []) add(part);
+    add('|');
+  }
+  add('#walls#');
+  for (const wall of state.walls) { add(wall.id); add(wall.x); add(wall.y); add(wall.w); add(wall.h); add('|'); }
+  return hash.toString(36);
+}
+
+function buildBotNavigationGrid(state: FortmoddState, key: string): any {
+  const cached = botNavGridCache.find((entry) => entry.key === key);
+  if (cached) return cached.grid;
+
+  const grid = new PF.Grid(BOT_NAV_COLUMNS, BOT_NAV_ROWS);
+  const markRect = (rect: Rect): void => {
+    const minX = clamp(Math.floor((rect.x - BOT_NAV_RADIUS) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_COLUMNS - 1);
+    const maxX = clamp(Math.floor((rect.x + rect.w + BOT_NAV_RADIUS) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_COLUMNS - 1);
+    const minY = clamp(Math.floor((rect.y - BOT_NAV_RADIUS) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_ROWS - 1);
+    const maxY = clamp(Math.floor((rect.y + rect.h + BOT_NAV_RADIUS) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_ROWS - 1);
+    for (let gy = minY; gy <= maxY; gy += 1) {
+      for (let gx = minX; gx <= maxX; gx += 1) {
+        const cx = (gx + 0.5) * BOT_NAV_TILE_SIZE;
+        const cy = (gy + 0.5) * BOT_NAV_TILE_SIZE;
+        if (circleTouchesRect(cx, cy, BOT_NAV_RADIUS, rect)) grid.setWalkableAt(gx, gy, false);
+      }
+    }
+  };
+  const markCircle = (cx: number, cy: number, radius: number): void => {
+    const expanded = radius + BOT_NAV_RADIUS;
+    const minX = clamp(Math.floor((cx - expanded) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_COLUMNS - 1);
+    const maxX = clamp(Math.floor((cx + expanded) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_COLUMNS - 1);
+    const minY = clamp(Math.floor((cy - expanded) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_ROWS - 1);
+    const maxY = clamp(Math.floor((cy + expanded) / BOT_NAV_TILE_SIZE), 0, BOT_NAV_ROWS - 1);
+    for (let gy = minY; gy <= maxY; gy += 1) {
+      for (let gx = minX; gx <= maxX; gx += 1) {
+        const px = (gx + 0.5) * BOT_NAV_TILE_SIZE;
+        const py = (gy + 0.5) * BOT_NAV_TILE_SIZE;
+        if (distanceSquared(px, py, cx, cy) < expanded * expanded) grid.setWalkableAt(gx, gy, false);
+      }
+    }
+  };
+
+  // Preserve the land margin used by the authoritative movement/collision code.
+  for (let gy = 0; gy < BOT_NAV_ROWS; gy += 1) {
+    for (let gx = 0; gx < BOT_NAV_COLUMNS; gx += 1) {
+      const cx = (gx + 0.5) * BOT_NAV_TILE_SIZE;
+      const cy = (gy + 0.5) * BOT_NAV_TILE_SIZE;
+      if (cx < LAND_MARGIN + BOT_NAV_RADIUS || cy < LAND_MARGIN + BOT_NAV_RADIUS
+        || cx > WORLD_W - LAND_MARGIN - BOT_NAV_RADIUS || cy > WORLD_H - LAND_MARGIN - BOT_NAV_RADIUS) {
+        grid.setWalkableAt(gx, gy, false);
+      }
+    }
+  }
+
+  for (const obstacle of state.obstacles) {
+    if (obstacle.kind === 'bush') continue;
+    if (obstacle.kind === 'building') {
+      for (const rect of buildingWallRects(obstacle)) markRect(rect);
+    } else if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
+      markCircle(obstacle.x, obstacle.y, obstacle.r ?? 14);
+    } else {
+      markRect({ x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 });
+    }
+  }
+  for (const wall of state.walls) markRect(wall);
+
+  botNavGridCache.unshift({ key, grid });
+  if (botNavGridCache.length > 3) botNavGridCache.length = 3;
+  return grid;
+}
+
+function nearestWalkableBotNavCell(grid: any, rawX: number, rawY: number): { x: number; y: number } | null {
+  const centerX = clamp(rawX, 0, BOT_NAV_COLUMNS - 1);
+  const centerY = clamp(rawY, 0, BOT_NAV_ROWS - 1);
+  if (grid.isWalkableAt(centerX, centerY)) return { x: centerX, y: centerY };
+  for (let radius = 1; radius <= 8; radius += 1) {
+    for (let dy = -radius; dy <= radius; dy += 1) {
+      for (let dx = -radius; dx <= radius; dx += 1) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+        const x = centerX + dx;
+        const y = centerY + dy;
+        if (x >= 0 && y >= 0 && x < BOT_NAV_COLUMNS && y < BOT_NAV_ROWS && grid.isWalkableAt(x, y)) return { x, y };
+      }
+    }
+  }
+  return null;
+}
+
+function findBotNavDirection(state: FortmoddState, bot: Player, targetX: number, targetY: number, frame: number, targetKey = 'objective'): BotNavDirection {
+  const geometryKey = botNavGeometryKey(state);
+  const goalTileX = clamp(Math.floor(targetX / BOT_NAV_TILE_SIZE), 0, BOT_NAV_COLUMNS - 1);
+  const goalTileY = clamp(Math.floor(targetY / BOT_NAV_TILE_SIZE), 0, BOT_NAV_ROWS - 1);
+  const path = bot.aiNavPath ?? [];
+  const framesSinceRoute = frame - (bot.aiNavUpdatedFrame ?? -10000);
+  const targetTileUndefined = bot.aiNavTargetTileX === undefined || bot.aiNavTargetTileY === undefined;
+  const goalMovedFar = targetTileUndefined
+    || Math.abs(goalTileX - (bot.aiNavTargetTileX ?? goalTileX)) >= 3
+    || Math.abs(goalTileY - (bot.aiNavTargetTileY ?? goalTileY)) >= 3;
+  const routeStale = framesSinceRoute >= BOT_NAV_REPATH_FRAMES;
+  const routeMissing = path.length < 2 && framesSinceRoute >= BOT_NAV_REFRESH_MIN_FRAMES;
+  const geometryChanged = bot.aiNavGeometryKey !== geometryKey && framesSinceRoute >= BOT_NAV_REFRESH_MIN_FRAMES;
+  const targetKeyChanged = bot.aiNavTargetKey !== targetKey;
+  const targetChanged = targetKeyChanged || (goalMovedFar && framesSinceRoute >= BOT_NAV_REFRESH_MIN_FRAMES);
+  if (routeMissing || routeStale || targetChanged || geometryChanged) {
+    const baseGrid = buildBotNavigationGrid(state, geometryKey);
+    const grid = baseGrid.clone();
+    const start = nearestWalkableBotNavCell(grid, Math.floor(bot.x / BOT_NAV_TILE_SIZE), Math.floor(bot.y / BOT_NAV_TILE_SIZE));
+    const goal = nearestWalkableBotNavCell(grid, goalTileX, goalTileY);
+    let foundPath: number[][] = [];
+    if (start && goal) {
+      const finder = new PF.AStarFinder({ allowDiagonal: true, dontCrossCorners: true });
+      foundPath = finder.findPath(start.x, start.y, goal.x, goal.y, grid);
+    }
+    bot.aiNavPath = foundPath;
+    bot.aiNavWaypointIndex = foundPath.length > 1 ? 1 : 0;
+    bot.aiNavTargetTileX = goalTileX;
+    bot.aiNavTargetTileY = goalTileY;
+    bot.aiNavUpdatedFrame = frame;
+    bot.aiNavGeometryKey = geometryKey;
+    bot.aiNavTargetKey = targetKey;
+  }
+
+  const currentPath = bot.aiNavPath ?? [];
+  if (currentPath.length >= 2) {
+    let waypointIndex = clamp(bot.aiNavWaypointIndex ?? 1, 1, currentPath.length - 1);
+    while (waypointIndex < currentPath.length - 1) {
+      const waypoint = currentPath[waypointIndex];
+      const wx = (waypoint[0] + 0.5) * BOT_NAV_TILE_SIZE;
+      const wy = (waypoint[1] + 0.5) * BOT_NAV_TILE_SIZE;
+      if (distanceSquared(bot.x, bot.y, wx, wy) > 23 * 23) break;
+      waypointIndex += 1;
+    }
+    bot.aiNavWaypointIndex = waypointIndex;
+    const waypoint = currentPath[waypointIndex];
+    const waypointX = waypointIndex === currentPath.length - 1 ? targetX : (waypoint[0] + 0.5) * BOT_NAV_TILE_SIZE;
+    const waypointY = waypointIndex === currentPath.length - 1 ? targetY : (waypoint[1] + 0.5) * BOT_NAV_TILE_SIZE;
+    const dx = waypointX - bot.x;
+    const dy = waypointY - bot.y;
+    const length = Math.hypot(dx, dy);
+    if (length > 0.01) return { x: dx / length, y: dy / length, waypointX, waypointY };
+  }
+
+  const dx = targetX - bot.x;
+  const dy = targetY - bot.y;
+  const length = Math.hypot(dx, dy);
+  return length > 0.01
+    ? { x: dx / length, y: dy / length, waypointX: targetX, waypointY: targetY }
+    : { x: 0, y: 0, waypointX: targetX, waypointY: targetY };
+}
+
+function steerBotWithYuka(bot: Player, desired: BotNavDirection): { x: number; y: number } {
+  const desiredLength = Math.hypot(desired.x, desired.y);
+  if (desiredLength < 0.001) {
+    bot.aiSteerX = 0; bot.aiSteerY = 0;
+    return { x: 0, y: 0 };
+  }
+  const previousX = bot.aiSteerX ?? desired.x;
+  const previousY = bot.aiSteerY ?? desired.y;
+  const previousLength = Math.hypot(previousX, previousY);
+  const startX = previousLength > 0.001 ? previousX / previousLength : desired.x;
+  const startY = previousLength > 0.001 ? previousY / previousLength : desired.y;
+
+  // Yuka supplies fixed-step Seek steering; Rapier remains the authoritative movement solver.
+  const vehicle = new YUKA.Vehicle();
+  vehicle.position.set(bot.x, bot.y, 0);
+  vehicle.velocity.set(startX, startY, 0);
+  vehicle.maxSpeed = 1;
+  vehicle.maxForce = 14;
+  vehicle.mass = 1;
+  vehicle.steering.add(new YUKA.SeekBehavior(new YUKA.Vector3(desired.waypointX, desired.waypointY, 0)));
+  vehicle.update(1 / 20);
+
+  let outputX = vehicle.velocity.x;
+  let outputY = vehicle.velocity.y;
+  const outputLength = Math.hypot(outputX, outputY);
+  if (!Number.isFinite(outputLength) || outputLength < 0.001) {
+    outputX = desired.x / desiredLength;
+    outputY = desired.y / desiredLength;
+  } else {
+    outputX /= outputLength;
+    outputY /= outputLength;
+  }
+  bot.aiSteerX = outputX;
+  bot.aiSteerY = outputY;
+  return { x: outputX, y: outputY };
 }
 
 function rapierCollisionGroups(membership: number, filter: number): number {
@@ -1813,6 +2025,7 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     cooldown: 0,
     reloadFrames: 0,
     reloading: false,
+    aiNavPath: [], aiNavWaypointIndex: 0, aiNavUpdatedFrame: -10000, aiSteerX: 0, aiSteerY: 0,
   };
 }
 
@@ -1921,16 +2134,23 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
       bot.fire = distance < 560;
 
       if (distance > 220) {
-        bot.moveX = dx / distance;
-        bot.moveY = dy / distance;
-      } else if (distance < 115) {
-        const strafe = ((ctx.frame + index * 13) % 80) < 40 ? 1 : -1;
-        bot.moveX = (-dx / distance) + (-dy / distance) * strafe * 0.65;
-        bot.moveY = (-dy / distance) + (dx / distance) * strafe * 0.65;
+        const routeDirection = findBotNavDirection(state, bot, targetPlayer.x, targetPlayer.y, ctx.frame, `combat:${targetPlayer.id}`);
+        const steeredDirection = steerBotWithYuka(bot, routeDirection);
+        bot.moveX = steeredDirection.x;
+        bot.moveY = steeredDirection.y;
       } else {
-        const strafe = ((ctx.frame + index * 13) % 90) < 45 ? 1 : -1;
-        bot.moveX = (-dy / distance) * strafe;
-        bot.moveY = (dx / distance) * strafe;
+        // Reset seek momentum in close combat so existing strafe/retreat behavior remains responsive.
+        bot.aiSteerX = 0;
+        bot.aiSteerY = 0;
+        if (distance < 115) {
+          const strafe = ((ctx.frame + index * 13) % 80) < 40 ? 1 : -1;
+          bot.moveX = (-dx / distance) + (-dy / distance) * strafe * 0.65;
+          bot.moveY = (-dy / distance) + (dx / distance) * strafe * 0.65;
+        } else {
+          const strafe = ((ctx.frame + index * 13) % 90) < 45 ? 1 : -1;
+          bot.moveX = (-dy / distance) * strafe;
+          bot.moveY = (dx / distance) * strafe;
+        }
       }
       const moveLength = Math.sqrt(bot.moveX * bot.moveX + bot.moveY * bot.moveY);
       if (moveLength > 1) {
@@ -1975,9 +2195,13 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
       bot.pickup = (ctx.frame + index) % 2 === 0;
       bot.moveX = 0;
       bot.moveY = 0;
+      bot.aiSteerX = 0;
+      bot.aiSteerY = 0;
     } else {
-      bot.moveX = dx / distance;
-      bot.moveY = dy / distance;
+      const routeDirection = findBotNavDirection(state, bot, targetX, targetY, ctx.frame);
+      const steeredDirection = steerBotWithYuka(bot, routeDirection);
+      bot.moveX = steeredDirection.x;
+      bot.moveY = steeredDirection.y;
     }
 
     if (weapon && weapon.ammo === 0 && weapon.reserve > 0) bot.reloadRequest = (ctx.frame + index) % 30 === 0;
@@ -2023,6 +2247,8 @@ function startRound(state: FortmoddState, ctx: any): void {
     const spawn = findSpawn(state, ctx, player.id, ids);
     player.x = spawn.x;
     player.y = spawn.y;
+    player.aiNavPath = []; player.aiNavWaypointIndex = 0; player.aiNavUpdatedFrame = -10000; player.aiNavGeometryKey = undefined;
+    player.aiNavTargetTileX = undefined; player.aiNavTargetTileY = undefined; player.aiNavTargetKey = undefined; player.aiSteerX = 0; player.aiSteerY = 0;
     player.aim = 0;
     player.moveX = 0; player.moveY = 0;
     player.fire = false; player.build = false; player.buildConfirm = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
@@ -2556,9 +2782,7 @@ function finishReload(player: Player): void {
 }
 
 function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string, sourceX?: number, sourceY?: number, critical = false): void {
-  // Airborne players/bots are fully invulnerable until landing. This covers bullets,
-  // explosions, storm damage and NPC attacks because all player damage routes here.
-  if (target.eliminated || target.deadFrames > 0 || target.inPlane || target.parachuting) return;
+  if (target.eliminated || target.deadFrames > 0) return;
   const sourcePlayer = attackerId ? state.players[attackerId] : undefined;
   target.lastAttackerId = sourcePlayer && sourcePlayer.id !== target.id ? sourcePlayer.id : null;
   target.lastDamageCritical = critical;
