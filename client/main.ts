@@ -2225,17 +2225,76 @@ function drawWorldPings(c: CanvasRenderingContext2D, state: GameState, localId: 
 }
 
 function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void {
+  // PixiCanvasContext does not implement Canvas's even-odd fill rule, so drawing a
+  // rectangle with a circular hole silently stopped rendering the blue outside zone.
+  // Build the outside ring as radial quads clipped exactly to the world rectangle.
+  const cx = Math.max(0, Math.min(WORLD_W, storm.x));
+  const cy = Math.max(0, Math.min(WORLD_H, storm.y));
+  const radius = Math.max(0, storm.radius);
+  const rayToWorldEdge = (angle: number): number => {
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const tx = Math.abs(dx) < 1e-8 ? Number.POSITIVE_INFINITY : (dx > 0 ? (WORLD_W - cx) / dx : (0 - cx) / dx);
+    const ty = Math.abs(dy) < 1e-8 ? Number.POSITIVE_INFINITY : (dy > 0 ? (WORLD_H - cy) / dy : (0 - cy) / dy);
+    return Math.max(0, Math.min(tx, ty));
+  };
+  const crossingAngle = (from: number, to: number, fromIsOutside: boolean): number => {
+    let low = from; let high = to;
+    for (let step = 0; step < 18; step += 1) {
+      const middle = (low + high) / 2;
+      const outside = rayToWorldEdge(middle) > radius;
+      if (outside === fromIsOutside) low = middle; else high = middle;
+    }
+    return (low + high) / 2;
+  };
+  const farthestCorner = Math.max(
+    Math.hypot(cx, cy), Math.hypot(WORLD_W - cx, cy),
+    Math.hypot(cx, WORLD_H - cy), Math.hypot(WORLD_W - cx, WORLD_H - cy),
+  );
+  if (radius < farthestCorner) {
+    const segments = 360;
+    const step = (Math.PI * 2) / segments;
+    c.save();
+    c.fillStyle = 'rgba(60, 106, 255, .25)';
+    c.beginPath();
+    for (let index = 0; index < segments; index += 1) {
+      const originalA = index * step;
+      const originalB = (index + 1) * step;
+      const distanceA = rayToWorldEdge(originalA);
+      const distanceB = rayToWorldEdge(originalB);
+      const outsideA = distanceA > radius;
+      const outsideB = distanceB > radius;
+      if (!outsideA && !outsideB) continue;
+      let angleA = originalA;
+      let angleB = originalB;
+      if (outsideA !== outsideB) {
+        const crossing = crossingAngle(originalA, originalB, outsideA);
+        if (outsideA) angleB = crossing; else angleA = crossing;
+      }
+      const edgeA = rayToWorldEdge(angleA);
+      const edgeB = rayToWorldEdge(angleB);
+      if (edgeA <= radius + 0.01 && edgeB <= radius + 0.01) continue;
+      const ax = cx + Math.cos(angleA) * radius;
+      const ay = cy + Math.sin(angleA) * radius;
+      const bx = cx + Math.cos(angleB) * radius;
+      const by = cy + Math.sin(angleB) * radius;
+      const ox1 = cx + Math.cos(angleA) * edgeA;
+      const oy1 = cy + Math.sin(angleA) * edgeA;
+      const ox2 = cx + Math.cos(angleB) * edgeB;
+      const oy2 = cy + Math.sin(angleB) * edgeB;
+      c.moveTo(ax, ay); c.lineTo(ox1, oy1); c.lineTo(ox2, oy2); c.lineTo(bx, by); c.closePath();
+    }
+    c.fill();
+    c.restore();
+  }
   c.save();
-  c.fillStyle = 'rgba(60, 106, 255, .19)';
-  c.beginPath();
-  c.rect(0, 0, WORLD_W, WORLD_H);
-  c.arc(storm.x, storm.y, storm.radius, 0, Math.PI * 2, true);
-  try { c.fill('evenodd'); } catch { c.fill(); }
-  c.restore();
-  c.strokeStyle = 'rgba(107, 192, 255, .9)'; c.lineWidth = 5;
+  c.strokeStyle = 'rgba(60, 106, 255, .18)'; c.lineWidth = 18;
+  c.beginPath(); c.arc(storm.x, storm.y, storm.radius + 3, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = 'rgba(107, 192, 255, .95)'; c.lineWidth = 5;
   c.beginPath(); c.arc(storm.x, storm.y, storm.radius, 0, Math.PI * 2); c.stroke();
-  c.strokeStyle = 'rgba(255,255,255,.25)'; c.lineWidth = 1.5;
-  c.beginPath(); c.arc(storm.x, storm.y, storm.radius - 5, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = 'rgba(255,255,255,.32)'; c.lineWidth = 1.5;
+  c.beginPath(); c.arc(storm.x, storm.y, Math.max(0, storm.radius - 5), 0, Math.PI * 2); c.stroke();
+  c.restore();
 }
 
 function drawPOIMarkers(c: CanvasRenderingContext2D, state: GameState, view: WorldViewport, camX: number, camY: number): void {
@@ -3088,7 +3147,7 @@ function draw(state: GameState, playerId: string): void {
     }
     if (player && !player.eliminated && (player.inPlane || player.parachuting)) {
       const title = player.inPlane ? 'SPACE TO JUMP' : 'PARACHUTE DEPLOYED';
-      const subtitle = player.inPlane ? 'Choose your landing spot • steer with WASD' : `Steer with WASD • landing in ${Math.max(0, Math.ceil((player.parachuteFrames ?? 0) / 20))}s`;
+      const subtitle = player.inPlane ? 'Press SPACE to jump • aim your drop' : `Steer toward your mouse • landing in ${Math.max(0, Math.ceil((player.parachuteFrames ?? 0) / 20))}s`;
       ctx!.fillStyle = 'rgba(15,31,22,.84)'; roundRect(ctx!, width / 2 - 142, 58, 284, 42, 8); ctx!.fill();
       ctx!.fillStyle = '#ffe68c'; ctx!.font = '900 12px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle'; ctx!.fillText(title, width / 2, 72);
       ctx!.fillStyle = '#f1f6e9'; ctx!.font = '10px system-ui'; ctx!.fillText(subtitle, width / 2, 87);
