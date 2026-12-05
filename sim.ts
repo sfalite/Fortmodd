@@ -59,7 +59,7 @@ const WEAPONS = {
 
 type WeaponType = keyof typeof WEAPONS;
 const WEAPON_TYPES = Object.keys(WEAPONS) as WeaponType[];
-type WeaponStack = { type: WeaponType; ammo: number; reserve: number };
+type WeaponStack = { type: WeaponType; ammo: number; reserve: number; rarity?: LootRarity };
 type BiomeKind = 'grassland' | 'desert' | 'snow' | 'forest' | 'wetlands';
 type BiomeRegion = { id: string; kind: Exclude<BiomeKind, 'grassland'>; x: number; y: number; rx: number; ry: number; rotation: number };
 type RoadSegment = { id: string; x1: number; y1: number; x2: number; y2: number; width: number };
@@ -75,7 +75,7 @@ type CityDevice = { id: string; kind: 'lift'; x: number; y: number; w: number; h
 type PhysicsDiagnostics = { bodyCount: number; dynamicBodies: number; staticBodies: number; activeActors: number; vehicles: number; npcs: number; physicsProps: number; physicalDebris: number; updatedFrame: number };
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type LootRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
-type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; rarity?: LootRarity; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number; physicsBody?: number | null };
+type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'bandage' | 'repair_kit' | 'fuel_can' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; rarity?: LootRarity; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number; physicsBody?: number | null };
 type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' | 'elite'; physicsBody?: number | null };
 type DynamicEventKind = 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog';
 type DynamicEvent = { id: string; kind: DynamicEventKind; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
@@ -87,6 +87,7 @@ type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: num
 type NPCKind = 'guard' | 'scout' | 'merchant';
 type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number; physicsBody?: number | null };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
+type WorldPing = { id: string; ownerId: string; x: number; y: number; createdFrame: number; expiresFrame: number };
 type CareerProfileData = {
   wins: number; matches: number; totalKills: number; totalDamage: number; bestKills: number;
   bestDamage: number; poiVisits: number; lootFinds: number; vehicleTicks: number; unlockedTitles: string[];
@@ -100,11 +101,14 @@ type Player = {
   id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
   moveX: number; moveY: number; fire: boolean; build: boolean; buildConfirm: boolean; cursorX: number; cursorY: number; pickup: boolean; reloadRequest: boolean; drop: boolean;
   slot1: boolean; slot2: boolean; slot3: boolean; jump: boolean; prevJump: boolean;
+  useHeal: boolean; prevUseHeal: boolean; ping: boolean; prevPing: boolean; repair: boolean; prevRepair: boolean; refuel: boolean; prevRefuel: boolean;
+  healingFrames: number; healingKind: 'medkit' | 'bandage' | null; bandages: number; medkits: number; repairKits: number; fuelCans: number; lastPingFrame: number;
   inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX: number; flightOffsetY: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
   prevBuild: boolean; prevBuildConfirm: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number;
-  lastAttackerId: string | null; lastDamageX?: number; lastDamageY?: number; lastDamageCritical?: boolean;
+  lastAttackerId: string | null; lastDamageX?: number; lastDamageY?: number; lastDamageCritical?: boolean; lastDamageFrame?: number;
+  roundSurvivalFrames: number; roundLootCollected: number; roundDamageTaken: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number; vehicleId: string | null; physicsBody: number | null;
   cooldown: number; reloadFrames: number; reloading: boolean;
   careerProfile?: CareerProfileData; careerLoaded?: boolean; disconnected?: boolean;
@@ -125,6 +129,7 @@ type FortmoddState = {
   chests: Chest[];
   bullets: Bullet[];
   explosions: Explosion[];
+  pings: WorldPing[];
   debris: Debris[];
   physicsProps: PhysicsProp[];
   cityDevices: CityDevice[];
@@ -340,7 +345,7 @@ function obstacleMaxHp(obstacle: Pick<Obstacle, 'kind' | 'buildingSize' | 'build
     case 'tree': return 125;
     case 'rock': return 160;
     case 'cactus': return 75;
-    case 'bush':
+    case 'bush': return 38;
     case 'lake':
     default: return 0;
   }
@@ -1519,7 +1524,7 @@ function applyVehicleImpactDamage(state: FortmoddState, ctx: any): void {
       const key = `player:${id}`;
       if (ctx.frame - (cooldowns[key] ?? -10000) < 24) continue;
       cooldowns[key] = ctx.frame;
-      damagePlayer(state, target, impactDamage, driverId, vehicle.x, vehicle.y);
+      damagePlayer(state, target, impactDamage, driverId ?? undefined, vehicle.x, vehicle.y);
     }
 
     for (const npc of state.npcs) {
@@ -1569,6 +1574,63 @@ function tryVehicleInteraction(state: FortmoddState, player: Player): boolean {
   player.x = nearest.x; player.y = nearest.y;
   player.inPlane = false; player.parachuting = false;
   return true;
+}
+
+function nearestUsableVehicle(state: FortmoddState, player: Player): Vehicle | undefined {
+  const occupied = findVehicle(state, player.vehicleId);
+  if (occupied) return occupied;
+  let best: Vehicle | undefined;
+  let bestDistance = 92 * 92;
+  for (const vehicle of state.vehicles) {
+    const d = distanceSquared(player.x, player.y, vehicle.x, vehicle.y);
+    if (d < bestDistance) { best = vehicle; bestDistance = d; }
+  }
+  return best;
+}
+
+function tryRepairVehicle(state: FortmoddState, player: Player): boolean {
+  if (player.repairKits <= 0) return false;
+  const vehicle = nearestUsableVehicle(state, player);
+  if (!vehicle || vehicle.hp >= vehicle.maxHp) return false;
+  vehicle.hp = Math.min(vehicle.maxHp, vehicle.hp + 45);
+  player.repairKits -= 1;
+  return true;
+}
+
+function tryRefuelVehicle(state: FortmoddState, player: Player): boolean {
+  if (player.fuelCans <= 0) return false;
+  const vehicle = nearestUsableVehicle(state, player);
+  if (!vehicle || vehicle.fuel >= vehicle.maxFuel - 1) return false;
+  vehicle.fuel = Math.min(vehicle.maxFuel, vehicle.fuel + 350);
+  player.fuelCans -= 1;
+  return true;
+}
+
+function beginHealing(player: Player): void {
+  if (player.healingFrames > 0 || player.eliminated || player.deadFrames > 0 || player.vehicleId || player.inPlane || player.parachuting || player.health >= 100) return;
+  if (player.medkits > 0) { player.healingKind = 'medkit'; player.healingFrames = 50; }
+  else if (player.bandages > 0 && player.health <= 80) { player.healingKind = 'bandage'; player.healingFrames = 25; }
+}
+
+function updateHealing(player: Player, state: FortmoddState): void {
+  if (player.useHeal && !player.prevUseHeal) beginHealing(player);
+  if (player.healingFrames <= 0 || !player.healingKind) return;
+  const isMoving = Math.abs(player.moveX) + Math.abs(player.moveY) > 0.12;
+  if (isMoving || player.fire || player.vehicleId || player.inPlane || player.parachuting || player.lastDamageFrame === state.frame) {
+    player.healingFrames = 0;
+    player.healingKind = null;
+    return;
+  }
+  player.healingFrames -= 1;
+  if (player.healingFrames > 0) return;
+  if (player.healingKind === 'medkit' && player.medkits > 0) {
+    player.medkits -= 1;
+    player.health = Math.min(100, player.health + 55);
+  } else if (player.healingKind === 'bandage' && player.bandages > 0) {
+    player.bandages -= 1;
+    player.health = Math.min(100, player.health + 22);
+  }
+  player.healingKind = null;
 }
 
 function tryMerchantInteraction(state: FortmoddState, player: Player): boolean {
@@ -1664,6 +1726,29 @@ function desiredBotCount(humans: number): number {
   return humans > 0 && humans < 3 ? BOT_DEFINITIONS.length : 0;
 }
 
+function stormRadiusAt(roundFrame: number): number {
+  // Four readable contractions separated by short regroup windows.
+  const stages = [
+    { start: 600, end: 1400, from: 3800, to: 2800 },
+    { start: 1800, end: 2800, from: 2800, to: 1800 },
+    { start: 3100, end: 4100, from: 1800, to: 900 },
+    { start: 4400, end: 5400, from: 900, to: 220 },
+  ];
+  if (roundFrame < stages[0].start) return 3800;
+  for (const stage of stages) {
+    if (roundFrame < stage.start) {
+      const prior = [...stages].reverse().find((candidate) => candidate.end <= roundFrame);
+      return prior ? prior.to : 3800;
+    }
+    if (roundFrame <= stage.end) {
+      const progress = (roundFrame - stage.start) / Math.max(1, stage.end - stage.start);
+      return stage.from + (stage.to - stage.from) * progress;
+    }
+  }
+  if (roundFrame < ROUND_DURATION_FRAMES) return 220;
+  return Math.max(0, 220 - (roundFrame - ROUND_DURATION_FRAMES) * 0.18);
+}
+
 function makePlayer(state: FortmoddState, id: string, name: string, isBot: boolean, ctx: any): Player {
   const spawn = findSpawn(state, ctx, id);
   return {
@@ -1706,10 +1791,13 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     prevSlot1: false,
     prevSlot2: false,
     prevSlot3: false,
+    useHeal: false, prevUseHeal: false, ping: false, prevPing: false, repair: false, prevRepair: false, refuel: false, prevRefuel: false,
+    healingFrames: 0, healingKind: null, bandages: 0, medkits: 0, repairKits: 0, fuelCans: 0, lastPingFrame: -1000,
     health: 100,
     shield: 0,
     lastAttackerId: null,
     lastDamageCritical: false,
+    roundSurvivalFrames: 0, roundLootCollected: 0, roundDamageTaken: 0,
     deadFrames: 0,
     kills: 0,
     deaths: 0,
@@ -1785,6 +1873,13 @@ function updateBotInputs(state: FortmoddState, ctx: any): void {
     }
     bot.jump = false;
     bot.drop = false;
+    bot.ping = false; bot.repair = false; bot.refuel = false;
+    if ((bot.healingFrames ?? 0) > 0) { bot.moveX = 0; bot.moveY = 0; bot.fire = false; bot.useHeal = false; bot.pickup = false; continue; }
+    if (bot.health <= 52 && ((bot.medkits ?? 0) > 0 || ((bot.bandages ?? 0) > 0 && bot.health <= 78))) {
+      bot.moveX = 0; bot.moveY = 0; bot.fire = false; bot.pickup = false; bot.useHeal = true;
+      continue;
+    }
+    bot.useHeal = false;
 
     // Bots free an exhausted active slot when their inventory is full, then can collect a replacement.
     if (bot.weapons.every((item) => item !== null)) {
@@ -1894,6 +1989,7 @@ function startRound(state: FortmoddState, ctx: any): void {
   state.phaseFrame = ctx.frame;
   state.roundFrame = 0;
   state.winnerId = null;
+  state.pings = [];
   for (const player of Object.values(state.players)) player.vehicleId = null;
   const map = createMap(ctx);
     state.obstacles = map.obstacles;
@@ -1932,7 +2028,10 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false; player.prevJump = false;
     player.prevBuild = false; player.prevBuildConfirm = false; player.prevPickup = false; player.prevReload = false; player.prevDrop = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
-    player.health = 100; player.shield = 0; player.lastAttackerId = null; player.lastDamageCritical = false; player.lastDamageX = undefined; player.lastDamageY = undefined; player.deadFrames = 0; player.eliminated = false;
+    player.useHeal = false; player.prevUseHeal = false; player.ping = false; player.prevPing = false; player.repair = false; player.prevRepair = false; player.refuel = false; player.prevRefuel = false;
+    player.healingFrames = 0; player.healingKind = null; player.bandages = 0; player.medkits = 0; player.repairKits = 0; player.fuelCans = 0; player.lastPingFrame = -1000;
+    player.roundSurvivalFrames = 0; player.roundLootCollected = 0; player.roundDamageTaken = 0;
+    player.health = 100; player.shield = 0; player.lastAttackerId = null; player.lastDamageCritical = false; player.lastDamageX = undefined; player.lastDamageY = undefined; player.lastDamageFrame = undefined; player.deadFrames = 0; player.eliminated = false;
     // Per-round combat statistics reset; cumulative wins are intentionally retained.
     player.wins = Math.max(player.wins ?? 0, state.winsById[player.id] ?? 0);
     state.winsById[player.id] = player.wins;
@@ -1960,7 +2059,8 @@ function baseLootRarity(type: Loot['type']): LootRarity {
   if (type === 'energy_blaster') return 'legendary';
   if (type === 'sniper' || type === 'minigun' || type === 'launcher') return 'epic';
   if (type === 'dmr' || type === 'heavy_pistol' || type === 'storm_guard' || type === 'magnet' || type === 'speed_boost' || type === 'grenade') return 'rare';
-  if (type === 'rifle' || type === 'carbine' || type === 'shotgun' || type === 'burst' || type === 'big_shield' || type === 'health_pack' || type === 'medkit') return 'uncommon';
+  if (type === 'rifle' || type === 'carbine' || type === 'shotgun' || type === 'burst' || type === 'big_shield' || type === 'health_pack' || type === 'medkit' || type === 'repair_kit' || type === 'fuel_can') return 'uncommon';
+  if (type === 'bandage') return 'common';
   return 'common';
 }
 function rollLootRarity(ctx: any, type: Loot['type']): LootRarity {
@@ -2009,12 +2109,21 @@ function findEventPointInBiome(state: FortmoddState, ctx: any, kind: 'desert' | 
 }
 
 function randomEventLootType(ctx: any): Loot['type'] {
-  const choices: Loot['type'][] = [
-    'rifle', 'carbine', 'shotgun', 'smg', 'sniper', 'dmr', 'burst', 'heavy_pistol',
-    'minigun', 'launcher', 'energy_blaster', 'shield', 'big_shield', 'medkit',
-    'health_pack', 'wood', 'ammo_box', 'speed_boost', 'storm_guard', 'coin', 'magnet',
+  // Standard chests favor useful/common loot; high-end weapons stay exciting rather than routine.
+  const weightedChoices: Array<[Loot['type'], number]> = [
+    ['rifle', 10], ['carbine', 9], ['shotgun', 8], ['smg', 9], ['burst', 8], ['heavy_pistol', 6],
+    ['dmr', 5], ['sniper', 2], ['minigun', 1], ['launcher', 1], ['energy_blaster', 1], ['grenade', 4],
+    ['shield', 10], ['big_shield', 4], ['medkit', 6], ['health_pack', 8], ['bandage', 8],
+    ['repair_kit', 4], ['fuel_can', 4], ['wood', 6], ['ammo_box', 8], ['speed_boost', 3],
+    ['storm_guard', 3], ['coin', 6], ['magnet', 2],
   ];
-  return choices[Math.floor(ctx.rng() * choices.length)];
+  const totalWeight = weightedChoices.reduce((sum, [, weight]) => sum + weight, 0);
+  let roll = ctx.rng() * totalWeight;
+  for (const [type, weight] of weightedChoices) {
+    roll -= weight;
+    if (roll < 0) return type;
+  }
+  return 'ammo_box';
 }
 
 function spawnEventLoot(state: FortmoddState, ctx: any, centerX: number, centerY: number, count: number, radius: number): void {
@@ -2153,6 +2262,7 @@ function equipLoot(player: Player, loot: Loot): boolean {
       type: loot.type,
       ammo: Math.max(0, loot.ammo ?? defaults.ammo),
       reserve: Math.max(0, loot.reserve ?? defaults.reserve),
+      rarity: loot.rarity ?? baseLootRarity(loot.type),
     };
     player.activeSlot = slot;
     player.reloading = false;
@@ -2166,9 +2276,29 @@ function equipLoot(player: Player, loot: Loot): boolean {
     player.shield = Math.min(100, player.shield + (loot.type === 'big_shield' ? 50 : loot.amount));
     return true;
   }
-  if (loot.type === 'medkit' || loot.type === 'health_pack') {
+  if (loot.type === 'medkit') {
+    if (player.medkits >= 3) return false;
+    player.medkits += 1;
+    return true;
+  }
+  if (loot.type === 'bandage') {
+    if (player.bandages >= 5) return false;
+    player.bandages += 1;
+    return true;
+  }
+  if (loot.type === 'health_pack') {
     if (player.health >= 100) return false;
-    player.health = Math.min(100, player.health + (loot.type === 'health_pack' ? 60 : loot.amount));
+    player.health = Math.min(100, player.health + Math.min(60, loot.amount));
+    return true;
+  }
+  if (loot.type === 'repair_kit') {
+    if (player.repairKits >= 3) return false;
+    player.repairKits += 1;
+    return true;
+  }
+  if (loot.type === 'fuel_can') {
+    if (player.fuelCans >= 3) return false;
+    player.fuelCans += 1;
     return true;
   }
   if (loot.type === 'wood') {
@@ -2211,7 +2341,11 @@ function canCollectLoot(player: Player, loot: Loot, frame: number): boolean {
   if (loot.ignoredBotId === player.id && (loot.ignoredUntilFrame ?? 0) > frame) return false;
   if (isWeaponType(loot.type)) return player.weapons.some((weapon) => weapon === null);
   if (loot.type === 'shield' || loot.type === 'big_shield') return player.shield < 100;
-  if (loot.type === 'medkit' || loot.type === 'health_pack') return player.health < 100;
+  if (loot.type === 'medkit') return player.medkits < 3;
+  if (loot.type === 'bandage') return player.bandages < 5;
+  if (loot.type === 'health_pack') return player.health < 100;
+  if (loot.type === 'repair_kit') return player.repairKits < 3;
+  if (loot.type === 'fuel_can') return player.fuelCans < 3;
   if (loot.type === 'wood') return player.wood < 500;
   if (loot.type === 'ammo') return activeWeapon(player) !== null;
   if (loot.type === 'ammo_box') return player.weapons.some((weapon) => weapon !== null && weapon.reserve < 300);
@@ -2224,7 +2358,7 @@ function spawnWeaponLoot(state: FortmoddState, x: number, y: number, weapon: Wea
     x, y,
     type: weapon.type,
     amount: 1,
-    rarity: baseLootRarity(weapon.type),
+    rarity: weapon.rarity ?? baseLootRarity(weapon.type),
     ammo: weapon.ammo,
     reserve: weapon.reserve,
     ignoredBotId,
@@ -2289,6 +2423,7 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   let nearestLootDist = pickupReach * pickupReach;
   for (let i = 0; i < state.loot.length; i += 1) {
     const loot = state.loot[i];
+    if (!canCollectLoot(player, loot, ctx.frame)) continue;
     const d = distanceSquared(player.x, player.y, loot.x, loot.y);
     if (d < nearestLootDist) {
       nearestLootDist = d;
@@ -2302,8 +2437,8 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
       // Supply drops spill a varied bundle; the golden beacon makes the contest visible from far away.
       spawnEventLoot(state, ctx, chest.x, chest.y, 5, 76);
     } else if (chest.kind === 'elite') {
-      const eliteTypes: Array<WeaponType | 'big_shield' | 'health_pack' | 'ammo_box' | 'storm_guard' | 'magnet'> = [
-        'sniper', 'dmr', 'minigun', 'launcher', 'energy_blaster', 'big_shield', 'health_pack', 'ammo_box', 'storm_guard', 'magnet',
+      const eliteTypes: Array<WeaponType | 'big_shield' | 'health_pack' | 'medkit' | 'bandage' | 'repair_kit' | 'fuel_can' | 'ammo_box' | 'storm_guard' | 'magnet'> = [
+        'sniper', 'dmr', 'minigun', 'launcher', 'energy_blaster', 'big_shield', 'health_pack', 'medkit', 'bandage', 'repair_kit', 'fuel_can', 'ammo_box', 'storm_guard', 'magnet',
       ];
       for (let index = 0; index < 6; index += 1) {
         const type = eliteTypes[Math.floor(ctx.rng() * eliteTypes.length)];
@@ -2340,7 +2475,10 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
 
   if (nearestLootIndex >= 0) {
     const loot = state.loot[nearestLootIndex];
-    if (equipLoot(player, loot)) state.loot.splice(nearestLootIndex, 1);
+    if (equipLoot(player, loot)) {
+      state.loot.splice(nearestLootIndex, 1);
+      player.roundLootCollected = (player.roundLootCollected ?? 0) + 1;
+    }
   }
 }
 
@@ -2427,6 +2565,10 @@ function damagePlayer(state: FortmoddState, target: Player, amount: number, atta
     target.lastDamageX = sourceX; target.lastDamageY = sourceY;
   }
   const effectiveDamage = Math.min(Math.max(0, target.shield) + Math.max(0, target.health), Math.max(0, amount));
+  target.roundDamageTaken = (target.roundDamageTaken ?? 0) + effectiveDamage;
+  target.lastDamageFrame = state.frame;
+  target.healingFrames = 0;
+  target.healingKind = null;
   if (attackerId && attackerId !== target.id && effectiveDamage > 0) {
     const attacker = state.players[attackerId];
     if (attacker && !attacker.eliminated) attacker.damageDealt += effectiveDamage;
@@ -2507,8 +2649,8 @@ function bulletHitsObstacle(bullet: Bullet, obstacle: Obstacle): boolean {
 }
 
 function obstacleDamageBounds(obstacle: Obstacle): Rect {
-  if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus') {
-    const radius = obstacle.r ?? 14;
+  if (obstacle.kind === 'tree' || obstacle.kind === 'rock' || obstacle.kind === 'cactus' || obstacle.kind === 'bush') {
+    const radius = obstacle.r ?? (obstacle.kind === 'bush' ? 13 : 14);
     return { x: obstacle.x - radius, y: obstacle.y - radius, w: radius * 2, h: radius * 2 };
   }
   return { x: obstacle.x, y: obstacle.y, w: obstacle.w ?? 60, h: obstacle.h ?? 60 };
@@ -2520,7 +2662,7 @@ function spawnObstacleDebris(state: FortmoddState, obstacle: Obstacle, x: number
     : obstacle.kind === 'building' && obstacle.buildingSize === 'medium' ? 9 : 6;
   const color = obstacle.kind === 'tree' ? '#367a43'
     : obstacle.kind === 'rock' ? '#89938e'
-    : obstacle.kind === 'cactus' ? '#438651'
+    : obstacle.kind === 'cactus' || obstacle.kind === 'bush' ? '#438651'
     : obstacle.kind === 'crate' ? '#b8844e'
     : obstacle.kind === 'ruins' ? '#958b79' : '#b98d60';
   for (let i = 0; i < count; i += 1) {
@@ -2602,8 +2744,12 @@ function applyObstacleDamage(state: FortmoddState, obstacle: Obstacle, amount: n
     spawnLoot(state, destroyed.x + (destroyed.w ?? 28) / 2, destroyed.y + (destroyed.h ?? 28) / 2, 'ammo_box', 30);
   } else if (destroyed.kind === 'tree') {
     spawnLoot(state, destroyed.x, destroyed.y, 'wood', 6 + Math.floor((destroyed.r ?? 20) / 5));
+  } else if (destroyed.kind === 'rock') {
+    spawnLoot(state, destroyed.x, destroyed.y, 'ammo', 12);
   } else if (destroyed.kind === 'cactus') {
     spawnLoot(state, destroyed.x, destroyed.y, 'coin', 1);
+  } else if (destroyed.kind === 'bush') {
+    spawnLoot(state, destroyed.x, destroyed.y, 'wood', 2);
   }
 }
 
@@ -2715,6 +2861,14 @@ function updateBullet(state: FortmoddState, bullet: Bullet, playerIds?: string[]
       return;
     }
   }
+  // Shots pass through soft bushes, but still wear them down over several hits.
+  for (const shrub of [...state.obstacles]) {
+    if (shrub.kind !== 'bush') continue;
+    const radius = (shrub.r ?? 13) + 2;
+    if (distanceSquared(bullet.x, bullet.y, shrub.x, shrub.y) <= radius * radius) {
+      applyObstacleDamage(state, shrub, Math.max(1, Math.round(bullet.damage * 0.7)), bullet.x, bullet.y);
+    }
+  }
   for (const obstacle of state.obstacles) {
     if (bulletHitsObstacle(bullet, obstacle)) {
       if (bullet.explosionRadius) {
@@ -2769,7 +2923,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
       id: makeId(state, 'bullet'), owner: player.id,
       x: player.x + Math.cos(angle) * 20,
       y: player.y + Math.sin(angle) * 20,
-      vx, vy, damage: stats.damage, life: 46,
+      vx, vy, damage: Math.round(stats.damage * ({ common: 1, uncommon: 1.04, rare: 1.08, epic: 1.12, legendary: 1.16 }[weapon.rarity ?? 'common'])), life: 46,
       critical: weapon.type !== 'launcher' && weapon.type !== 'grenade' && ctx.rng() < 0.08,
       ...((weapon.type === 'launcher' || weapon.type === 'grenade') ? { explosionRadius: weapon.type === 'grenade' ? 112 : 96 } : {}),
     });
@@ -2778,7 +2932,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '40',
+  version: '43',
   // Deterministic Rapier 2D is supplied through the modd.io SDK driver; no local runtime/WASM folder is vendored.
   physics: rapier(RAPIER, { gravity: { x: 0, y: 0 }, timestep: 1 / 20 }),
   // Keep whole-world prediction to preserve the current immediate-input behavior.
@@ -2789,7 +2943,7 @@ export default defineSim({
     move: ['i8', 'i8'],
     aim: 'u16',
     cursor: ['u16', 'u16'],
-    buttons: { flags: ['fire', 'build', 'buildConfirm', 'pickup', 'reload', 'drop', 'slot1', 'slot2', 'slot3', 'jump'] },
+    buttons: { flags: ['fire', 'build', 'buildConfirm', 'pickup', 'reload', 'drop', 'slot1', 'slot2', 'slot3', 'jump', 'useHeal', 'ping', 'repair', 'refuel'] },
   },
 
   init(ctx): FortmoddState {
@@ -2812,6 +2966,7 @@ export default defineSim({
       chests: map.chests,
       bullets: [],
       explosions: [],
+      pings: [],
       debris: [],
       fallenTrees: [],
       dynamicEvent: null,
@@ -2855,6 +3010,7 @@ export default defineSim({
     player.moveX = 0; player.moveY = 0; player.fire = false; player.build = false;
     player.buildConfirm = false; player.pickup = false; player.reloadRequest = false;
     player.drop = false; player.jump = false; player.slot1 = false; player.slot2 = false; player.slot3 = false;
+    player.useHeal = false; player.ping = false; player.repair = false; player.refuel = false;
     flushCareerSave(state, id, ctx);
   },
 
@@ -2905,6 +3061,10 @@ export default defineSim({
     player.slot2 = input.buttons.slot2;
     player.slot3 = input.buttons.slot3;
     player.jump = input.buttons.jump;
+    player.useHeal = !!input.buttons.useHeal;
+    player.ping = !!input.buttons.ping;
+    player.repair = !!input.buttons.repair;
+    player.refuel = !!input.buttons.refuel;
   },
 
   render(state: FortmoddState) {
@@ -2923,6 +3083,12 @@ export default defineSim({
     // Strip legacy city gates/traffic lights from rooms that were created before this release.
     state.cityDevices = (state.cityDevices ?? []).filter((device) => device.kind === 'lift');
     syncBots(state, ctx);
+    state.pings ??= [];
+    for (const player of Object.values(state.players)) {
+      player.medkits ??= 0; player.bandages ??= 0; player.repairKits ??= 0; player.fuelCans ??= 0;
+      player.healingFrames ??= 0; player.healingKind ??= null; player.lastPingFrame ??= -1000;
+      player.roundSurvivalFrames ??= 0; player.roundLootCollected ??= 0; player.roundDamageTaken ??= 0;
+    }
     const playerIds = Object.keys(state.players).sort();
     const humans = humanPlayerCount(state);
     const playerCount = playerIds.length;
@@ -2993,10 +3159,8 @@ export default defineSim({
     updateNPCs(state, ctx, playerIds);
     stepRapierPhysics(state, ctx, playerIds);
     applyVehicleImpactDamage(state, ctx);
-    const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
-    state.storm.radius = state.roundFrame < ROUND_DURATION_FRAMES
-      ? Math.max(170, 3800 - ticksAfterStart * 0.54)
-      : Math.max(0, 170 - (state.roundFrame - ROUND_DURATION_FRAMES) * 0.02);
+    state.storm.radius = stormRadiusAt(state.roundFrame);
+    state.pings = (state.pings ?? []).filter((ping) => ping.expiresFrame > ctx.frame);
 
     for (const id of playerIds) {
       const player = state.players[id];
@@ -3005,6 +3169,7 @@ export default defineSim({
         player.fire = false; player.build = false; player.buildConfirm = false; player.pickup = false; player.reloadRequest = false; player.drop = false;
         player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false;
         player.prevBuildConfirm = false;
+        player.prevUseHeal = player.useHeal; player.prevPing = player.ping; player.prevRepair = player.repair; player.prevRefuel = player.refuel;
         continue;
       }
       if (player.deadFrames > 0) {
@@ -3038,6 +3203,7 @@ export default defineSim({
         continue;
       }
 
+      if (player.health > 0) player.roundSurvivalFrames = (player.roundSurvivalFrames ?? 0) + 1;
       if (player.speedBoostFrames > 0) player.speedBoostFrames -= 1;
       if (player.stormGuardFrames > 0) player.stormGuardFrames -= 1;
       if (player.magnetFrames > 0) player.magnetFrames -= 1;
@@ -3073,6 +3239,7 @@ export default defineSim({
         }
         player.prevBuild = player.build; player.prevBuildConfirm = player.buildConfirm; player.prevPickup = player.pickup; player.prevReload = player.reloadRequest; player.prevDrop = player.drop;
         player.prevSlot1 = player.slot1; player.prevSlot2 = player.slot2; player.prevSlot3 = player.slot3; player.prevJump = player.jump;
+        player.prevUseHeal = player.useHeal; player.prevPing = player.ping; player.prevRepair = player.repair; player.prevRefuel = player.refuel;
         continue;
       }
 
@@ -3091,6 +3258,13 @@ export default defineSim({
         }
       }
       if (player.drop && !player.prevDrop) dropActiveWeapon(state, player);
+      if (player.ping && !player.prevPing && ctx.frame - (player.lastPingFrame ?? -1000) >= 30 && !player.inPlane && !player.parachuting) {
+        state.pings = state.pings.filter((entry) => entry.ownerId !== player.id);
+        state.pings.push({ id: makeId(state, 'ping'), ownerId: player.id, x: clamp(player.cursorX, LAND_MARGIN, WORLD_W - LAND_MARGIN), y: clamp(player.cursorY, LAND_MARGIN, WORLD_H - LAND_MARGIN), createdFrame: ctx.frame, expiresFrame: ctx.frame + 220 });
+        player.lastPingFrame = ctx.frame;
+      }
+      if (player.repair && !player.prevRepair) tryRepairVehicle(state, player);
+      if (player.refuel && !player.prevRefuel) tryRefuelVehicle(state, player);
 
       const riddenVehicle = findVehicle(state, player.vehicleId);
       if (player.vehicleId && !riddenVehicle) player.vehicleId = null;
@@ -3113,8 +3287,9 @@ export default defineSim({
         player.activeSlot = 2; player.reloading = false; player.reloadFrames = 0; player.cooldown = 0;
       }
       if (player.build && player.buildConfirm && !player.prevBuildConfirm) placeOrRecoverWallAtCursor(state, player);
+      updateHealing(player, state);
       if (player.reloadRequest && !player.prevReload) beginReload(player);
-      if (player.fire) shoot(state, player, ctx);
+      if (player.fire && player.healingFrames <= 0) shoot(state, player, ctx);
 
       const outsideStorm = distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius;
       const overtime = state.roundFrame >= ROUND_DURATION_FRAMES;
@@ -3131,6 +3306,7 @@ export default defineSim({
       player.prevSlot2 = player.slot2;
       player.prevSlot3 = player.slot3;
       player.prevJump = player.jump;
+      player.prevUseHeal = player.useHeal; player.prevPing = player.ping; player.prevRepair = player.repair; player.prevRefuel = player.refuel;
     }
 
     for (const bullet of state.bullets) updateBullet(state, bullet, playerIds);

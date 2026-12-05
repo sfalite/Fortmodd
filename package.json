@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.42.0",
+  "version": "0.43.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd with PixiJS 8, Rapier 2D, @pixi/sound, airplane passenger sync, safer vehicle impacts, higher rendering resolution and smoother multiplayer rendering.",
+  "description": "Fortmodd v43: staged storm, healing inventory, pings, vehicle repair/refuel, rarity weapons, expanded destruction rewards and match stats.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",

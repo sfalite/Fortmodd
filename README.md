@@ -1,3 +1,28 @@
+# Fortmodd v43 — Battle Royale Feature Expansion
+
+**This is the current build.** It retains PixiJS 8, `@pixi/sound` 6.0.3, Rapier 2D, the v41 plane-passenger visual correction, v42 vehicle-contact damage safeguards, and the higher render resolution. No Solo/Duo/Squad mode selector was added.
+
+## v43 — The seven requested feature upgrades
+
+- **Phased safe zone:** the storm now contracts in four readable stages with short regroup windows, then enters a final overtime collapse. The HUD names each phase and displays the next phase timer.
+- **Usable healing inventory:** pick up medkits (up to 3) and bandages (up to 5). Press **H** to apply one while standing still. A medkit heals up to 55 HP after 2.5 seconds; a bandage heals up to 22 HP after 1.25 seconds. Moving, firing, entering a vehicle/plane, parachuting, or taking damage interrupts the use. Bots can also use their healing inventory.
+- **Map pings:** press **C** to mark the world position under the cursor. The marker appears in the world and on the minimap for 11 seconds; a 1.5-second cooldown prevents accidental ping spam. In the current free-for-all rules pings are private to the player who placed them, not shared with other players.
+- **Vehicle maintenance:** repair kits add up to 45 HP with **V** and fuel cans add up to 350 fuel with **F**, while near a vehicle or while seated in it. Kits/cans stack to 3. Existing vehicle health, fuel, damage smoke and fire visuals remain.
+- **Weapon loot rarity:** common through legendary rarity is shown by floor-loot glow/color and weapon-slot borders. Higher weapon rarity adds a modest deterministic damage bonus; general chest/event loot favors ammo, healing and common weapons, while high-end weapons have lower odds. Chests and events can roll rarity upgrades/downgrades.
+- **More destructible environment:** bushes now have low durability and can be shot away without stopping bullets; they drop a small amount of wood. Trees, rocks, cacti, buildings, crates, barrels and other destructibles keep their established effects and rewards.
+- **Expanded round statistics:** the winner table includes kills, damage dealt, damage taken, survival time (including the airplane/parachute phase), and loot collected. Player ranking remains visible in the row order. Career persistence from v36 stays in place.
+
+### Controls added in v43
+
+- **H** — use medkit or bandage (healing takes time and is interrupted by movement, firing or damage).
+- **C** — place a private marker at the cursor position.
+- **V** — repair a nearby/current vehicle with a repair kit.
+- **F** — refuel a nearby/current vehicle with a fuel can.
+
+See `V43-VALIDATION.md` for checks performed and remaining live-test limitations.
+
+---
+
 ## v42 — Vehicle contact damage fix and higher resolution
 
 - **Safer car contact:** a vehicle can damage players/NPCs only when it has a valid seated driver and is moving at a clear impact speed (6 pixels per tick or higher). Unoccupied cars that coast or are nudged by foot traffic no longer cause damage. The damage check also hugs the actual vehicle collider more closely, and impact damage cooldown is longer to prevent rapid repeated hits.
@@ -305,7 +330,7 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Solid map structures now have server-authoritative hit points; building size/style determines durability.
 - Bullets and blast-radius damage can break buildings, towers, ruins, farms, crates, trees, rocks, and cacti.
 - Damaged objects show an HP bar; destruction creates short-lived debris and selected structures drop wood, coins, or ammo.
-- Lakes and bushes remain non-destructible by design.
+- Lakes remain non-destructible. Since v43, bushes are destructible by gunfire while still allowing bullets and players to pass through.
 - Added replicated debris state for multiplayer rendering. Rapier 2D remains excluded.
 
 
