@@ -1,4 +1,4 @@
-# Fortmodd v35 — Closer Player Camera
+# Fortmodd v38 — PixiJS Sound Only
 
 ## v35 camera framing fix
 - Corrected the previous zoom direction: desktop camera scale is now **1.20** (from 0.82), and narrow/mobile camera scale is **1.05** (from 0.72). Values above 1 zoom in and show less of the world around the player.
@@ -94,6 +94,14 @@ This is still a playable foundation rather than a full Fortnite feature set: it 
 
 The main simulation still uses `predict: 'world'`. Viewport culling is visual only; off-screen entities continue to exist and simulate on the server. The v27 archive has not been tested in a live modd.io multiplayer room. Verify player/NPC pushing, obstacle blocking, vehicle collisions, entry/exit, respawns, and synchronization with two test clients after import.
 
+
+
+## v38 cleanup — PixiJS Sound retained
+
+- Removed the Tiled map preview integration, its map and tileset assets, helper script, and workflow documentation.
+- Kept `@pixi/sound` 6.0.3 for sound playback with PixiJS 8. Weapon, reload, death, pickup and explosion events remain routed through PixiJS Sound; each active minigun shooter keeps an independent loop instance.
+- The existing procedural world renderer remains the only map-rendering path. Rapier 2D, PixiJS 8 rendering, camera zoom, cloud saves, and official server-list integration remain unchanged.
+- Validation note: this package cleanup is checked locally, but no live modd.io browser session or official `npx moddio test` run was performed here.
 
 ## Controls
 

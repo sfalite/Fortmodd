@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.36.0",
+  "version": "0.38.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd with PixiJS 8, Rapier 2D, official modd.io region/room selection, cloud-saved career profile, and improved reconnect handling.",
+  "description": "Fortmodd with PixiJS 8, Rapier 2D, @pixi/sound and official modd.io SDK services.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
