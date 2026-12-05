@@ -2562,7 +2562,10 @@ function addMenuButton(label: string, className: string, action: () => void | Pr
 async function connectToRoom(mode: 'quick' | 'room' | 'region' | 'new', target?: RoomInfo | RegionInfo): Promise<void> {
   setMenuMessage('Connecting to server…');
   try {
-    if (initialMenu) {
+    // Recover cleanly if the first boot failed before atMenu() completed: in that
+    // case the menu can still be visible but initialMenu remains false and no worker exists.
+    // Treat this as an initial join so Quick Play always creates/joins a room and starts the worker.
+    if (initialMenu || !currentGame) {
       if (mode === 'quick') await joinRoom();
       else if (mode === 'room' && target) await joinRoom((target as RoomInfo).name);
       else if (mode === 'region' && target) await joinRoom('region', { region: (target as RegionInfo).id });
@@ -2571,8 +2574,10 @@ async function connectToRoom(mode: 'quick' | 'room' | 'region' | 'new', target?:
       setMenuVisibility(false);
       await startGame();
     } else {
-      if (mode === 'room' && target) switchRoom((target as RoomInfo).name, { onFailed: (why: string) => setMenuMessage(`Could not switch server: ${why}`) });
-      else if (mode === 'region' && target) switchRoom('region', { region: (target as RegionInfo).id, onFailed: (why: string) => setMenuMessage(`Could not switch server: ${why}`) });
+      if (mode === 'quick') {
+        setMenuMessage('You are already connected to a Fortmodd match. Choose a listed server to switch rooms.');
+      } else if (mode === 'room' && target) switchRoom((target as RoomInfo).name, { onFailed: (why: string) => setMenuMessage(`Could not switch server: ${why}`) });
+      else if (mode === 'region' && target) switchRoom('region', { onFailed: (why: string) => setMenuMessage(`Could not switch server: ${why}`) });
       else if (mode === 'new' && target) switchRoom('new', { region: (target as RegionInfo).id, onFailed: (why: string) => setMenuMessage(`Could not start server: ${why}`) });
     }
   } catch (error: unknown) {

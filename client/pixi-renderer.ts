@@ -1,3 +1,6 @@
+// PixiJS 8 provides a CSP-compatible shim for environments that block new Function/eval.
+// This must load before Application/Renderer is initialized.
+import 'pixi.js/unsafe-eval';
 import { Application, Container, Graphics, Sprite, Text, TextStyle, Texture } from 'pixi.js';
 
 type Point = { x: number; y: number };
