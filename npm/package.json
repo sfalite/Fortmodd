@@ -5,7 +5,6 @@
   "type": "module",
   "dependencies": {
     "@dimforge/rapier2d-deterministic-compat": "0.20.0",
-    "pixi.js": "8.23.0",
-    "@pixi/sound": "6.0.3"
+    "pixi.js": "8.23.0"
   }
 }
