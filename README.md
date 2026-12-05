@@ -1,4 +1,13 @@
-# Fortmodd v38 — PixiJS Sound Only
+# Fortmodd v40 — Combat Feedback, Dynamic Events and Multiplayer Smoothing
+
+## v40 — All five gameplay and stability improvements
+
+- **Combat feedback:** critical hits can occur on non-explosive shots, use a brighter projectile trail and deal 1.5× damage; floating damage numbers, a directional damage arrow, and a timed elimination feed make fights easier to read.
+- **Dynamic objectives:** the existing supply drops, loot surges and convoy events remain. A new purple elite cache descends visibly and opens into six rare/epic loot items, encouraging players to contest the landing area.
+- **Audio settings:** in-game settings control master volume, weapon volume and gameplay-effect volume independently. Audio can be muted; preferences are saved in this browser. Audio remains native `HTMLAudioElement` rather than `@pixi/sound`.
+- **Spectator controls:** eliminated players can switch the camera among living players with the on-screen previous/next controls or the left/right arrow keys.
+- **Multiplayer rendering:** added a small ping-adaptive interpolation buffer for remote players, vehicles, NPCs, physics props, debris and the plane. Ping display readings are smoothed; simulation state and `predict: 'world'` remain unchanged. The buffering is visual only and uses a capped delay to limit input-feel cost.
+- **Validation limits:** TypeScript checks with temporary declarations for absent modd.io/Pixi runtime packages, static JSON parsing, dependency-reference checks, and ZIP integrity checks passed locally. No official `npx moddio test`, embedded browser run, or live two-player session was available; network smoothing and combat feedback still need gameplay verification in a real room.
 
 ## v35 camera framing fix
 - Corrected the previous zoom direction: desktop camera scale is now **1.20** (from 0.82), and narrow/mobile camera scale is **1.05** (from 0.72). Values above 1 zoom in and show less of the world around the player.
@@ -96,12 +105,17 @@ The main simulation still uses `predict: 'world'`. Viewport culling is visual on
 
 
 
-## v38 cleanup — PixiJS Sound retained
+## v39 — Native browser audio restored
+
+- Removed `@pixi/sound` from the source imports, npm dependencies, and lockfile.
+- Restored browser-native `HTMLAudioElement` audio pools for weapon shots, reloads, deaths, pickups, and explosions, plus a separate continuous minigun loop per shooter with distance-based volume attenuation.
+- Kept the v38 removal of Tiled: the game uses only its procedural world renderer. PixiJS 8 rendering, Rapier 2D physics, camera framing, cloud saves, and the official server-list integration remain unchanged.
+- Validation: source references, dependency manifests, JSON validity, and ZIP integrity were checked locally. The official modd.io test and a live browser/multiplayer session have not been run here.
+
+## v38 historical cleanup
 
 - Removed the Tiled map preview integration, its map and tileset assets, helper script, and workflow documentation.
-- Kept `@pixi/sound` 6.0.3 for sound playback with PixiJS 8. Weapon, reload, death, pickup and explosion events remain routed through PixiJS Sound; each active minigun shooter keeps an independent loop instance.
-- The existing procedural world renderer remains the only map-rendering path. Rapier 2D, PixiJS 8 rendering, camera zoom, cloud saves, and official server-list integration remain unchanged.
-- Validation note: this package cleanup is checked locally, but no live modd.io browser session or official `npx moddio test` run was performed here.
+- v38 briefly used `@pixi/sound`; v39 removes that dependency and restores browser-native audio.
 
 ## Controls
 

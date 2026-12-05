@@ -76,10 +76,10 @@ type PhysicsDiagnostics = { bodyCount: number; dynamicBodies: number; staticBodi
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type LootRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; rarity?: LootRarity; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number; physicsBody?: number | null };
-type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply'; physicsBody?: number | null };
-type DynamicEventKind = 'supply_drop' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog';
+type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' | 'elite'; physicsBody?: number | null };
+type DynamicEventKind = 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog';
 type DynamicEvent = { id: string; kind: DynamicEventKind; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
-type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number };
+type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number; critical?: boolean };
 type POIKind = 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield';
 type PointOfInterest = { id: string; name: string; kind: POIKind; x: number; y: number; radius: number };
 type VehicleKind = 'car' | 'truck' | 'bus' | 'boat';
@@ -104,6 +104,7 @@ type Player = {
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number; coins: number;
   prevBuild: boolean; prevBuildConfirm: boolean; prevPickup: boolean; prevReload: boolean; prevDrop: boolean; prevSlot1: boolean; prevSlot2: boolean; prevSlot3: boolean;
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number;
+  lastAttackerId: string | null; lastDamageX?: number; lastDamageY?: number; lastDamageCritical?: boolean;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number; vehicleId: string | null; physicsBody: number | null;
   cooldown: number; reloadFrames: number; reloading: boolean;
   careerProfile?: CareerProfileData; careerLoaded?: boolean; disconnected?: boolean;
@@ -948,7 +949,7 @@ function ensureRapierBodies(state: FortmoddState, ctx: any, playerIds: string[])
     else ensureNPCPhysicsBody(npc, world);
   }
   for (const loot of [...state.loot].sort(compareEntityIds)) ensurePickupSensor(loot, 8, world);
-  for (const chest of [...state.chests].sort(compareEntityIds)) ensurePickupSensor(chest, chest.kind === 'supply' ? 20 : 16, world);
+  for (const chest of [...state.chests].sort(compareEntityIds)) ensurePickupSensor(chest, chest.kind === 'supply' || chest.kind === 'elite' ? 20 : 16, world);
   for (const prop of [...state.physicsProps].sort(compareEntityIds)) ensurePhysicsPropBody(prop, world, state);
   for (const piece of state.debris) ensurePhysicalDebrisBody(piece, world);
   for (const id of playerIds) {
@@ -1511,7 +1512,7 @@ function applyVehicleImpactDamage(state: FortmoddState, ctx: any): void {
       if (ctx.frame - (cooldowns[key] ?? -10000) < 16) continue;
       cooldowns[key] = ctx.frame;
       const driverId = vehicle.driverId && state.players[vehicle.driverId] ? vehicle.driverId : undefined;
-      damagePlayer(state, target, impactDamage, driverId);
+      damagePlayer(state, target, impactDamage, driverId, vehicle.x, vehicle.y);
     }
 
     for (const npc of state.npcs) {
@@ -1595,7 +1596,7 @@ function updateNPCs(state: FortmoddState, ctx: any, playerIds: string[]): void {
       const dx = nearest.x - npc.x; const dy = nearest.y - npc.y; const dist = Math.max(1, Math.sqrt(nearestDist));
       npc.angle = Math.atan2(dy, dx); npc.alertUntil = ctx.frame + 90;
       if (dist > 54) { moveX = dx / dist; moveY = dy / dist; }
-      if (dist < 48 && npc.attackCooldown <= 0) { damagePlayer(state, nearest, 5); npc.attackCooldown = 40; }
+      if (dist < 48 && npc.attackCooldown <= 0) { damagePlayer(state, nearest, 5, undefined, npc.x, npc.y); npc.attackCooldown = 40; }
     } else {
       if (nearest && npc.kind === 'scout' && nearestDist < 180 * 180) {
         const dx = npc.x - nearest.x; const dy = npc.y - nearest.y; const dist = Math.max(1, Math.sqrt(nearestDist));
@@ -1700,6 +1701,8 @@ function makePlayer(state: FortmoddState, id: string, name: string, isBot: boole
     prevSlot3: false,
     health: 100,
     shield: 0,
+    lastAttackerId: null,
+    lastDamageCritical: false,
     deadFrames: 0,
     kills: 0,
     deaths: 0,
@@ -1922,7 +1925,7 @@ function startRound(state: FortmoddState, ctx: any): void {
     player.slot1 = false; player.slot2 = false; player.slot3 = false; player.jump = false; player.prevJump = false;
     player.prevBuild = false; player.prevBuildConfirm = false; player.prevPickup = false; player.prevReload = false; player.prevDrop = false;
     player.prevSlot1 = false; player.prevSlot2 = false; player.prevSlot3 = false;
-    player.health = 100; player.shield = 0; player.deadFrames = 0; player.eliminated = false;
+    player.health = 100; player.shield = 0; player.lastAttackerId = null; player.lastDamageCritical = false; player.lastDamageX = undefined; player.lastDamageY = undefined; player.deadFrames = 0; player.eliminated = false;
     // Per-round combat statistics reset; cumulative wins are intentionally retained.
     player.wins = Math.max(player.wins ?? 0, state.winsById[player.id] ?? 0);
     state.winsById[player.id] = player.wins;
@@ -2040,18 +2043,24 @@ function startDynamicEvent(state: FortmoddState, ctx: any): void {
   let endX: number | undefined;
   let endY: number | undefined;
   let lastLootFrame: number | undefined;
-  if (roll < 0.34) {
+  if (roll < 0.27) {
     kind = 'supply_drop';
     radius = 120;
     duration = 1000;
     phase = 'incoming';
     landFrame = state.roundFrame + 200; // 10-second approach with a visible parachute marker.
-  } else if (roll < 0.60) {
+  } else if (roll < 0.41) {
+    kind = 'elite_cache';
+    radius = 145;
+    duration = 800;
+    phase = 'incoming';
+    landFrame = state.roundFrame + 180; // Special purple cache becomes a contested objective after 9 seconds.
+  } else if (roll < 0.63) {
     kind = 'loot_surge';
-    radius = 220;
+    radius = 250;
     duration = 700;
-    spawnEventLoot(state, ctx, point.x, point.y, 9, radius);
-  } else if (roll < 0.80) {
+    spawnEventLoot(state, ctx, point.x, point.y, 10, radius);
+  } else if (roll < 0.82) {
     kind = 'loot_convoy';
     radius = 110;
     duration = 1200; // 60 seconds from one side of the island to the other.
@@ -2085,7 +2094,7 @@ function startDynamicEvent(state: FortmoddState, ctx: any): void {
   }
   state.dynamicEvent = {
     id: makeId(state, 'event'), kind, x: point.x, y: point.y, radius,
-    startFrame: state.roundFrame, landFrame, endFrame: (kind === 'supply_drop' ? landFrame : state.roundFrame) + duration,
+    startFrame: state.roundFrame, landFrame, endFrame: (kind === 'supply_drop' || kind === 'elite_cache' ? landFrame : state.roundFrame) + duration,
     phase, ...(endX === undefined ? {} : { endX }), ...(endY === undefined ? {} : { endY }), ...(lastLootFrame === undefined ? {} : { lastLootFrame }),
   };
 }
@@ -2102,11 +2111,11 @@ function updateDynamicEvent(state: FortmoddState, ctx: any): void {
         event.lastLootFrame = state.roundFrame;
       }
     }
-    if (event.kind === 'supply_drop' && event.phase === 'incoming' && state.roundFrame >= event.landFrame) {
+    if ((event.kind === 'supply_drop' || event.kind === 'elite_cache') && event.phase === 'incoming' && state.roundFrame >= event.landFrame) {
       event.phase = 'active';
       event.endFrame = state.roundFrame + 800;
-      event.chestId = makeId(state, 'supply_chest');
-      state.chests.push({ id: event.chestId, x: event.x, y: event.y, kind: 'supply' });
+      event.chestId = makeId(state, event.kind === 'elite_cache' ? 'elite_chest' : 'supply_chest');
+      state.chests.push({ id: event.chestId, x: event.x, y: event.y, kind: event.kind === 'elite_cache' ? 'elite' : 'supply' });
     }
     if (state.roundFrame >= event.endFrame) {
       state.dynamicEvent = null;
@@ -2283,10 +2292,22 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
   if (nearestChestIndex >= 0 && nearestChestDist <= nearestLootDist) {
     const chest = state.chests.splice(nearestChestIndex, 1)[0];
     if (chest.kind === 'supply') {
-      // Supply drops are rare dynamic events and spill several rewards onto the ground.
+      // Supply drops spill a varied bundle; the golden beacon makes the contest visible from far away.
       spawnEventLoot(state, ctx, chest.x, chest.y, 5, 76);
-      if (state.dynamicEvent?.kind === 'supply_drop' && state.dynamicEvent.chestId === chest.id) {
-        state.dynamicEvent.endFrame = Math.min(state.dynamicEvent.endFrame, state.roundFrame + 60);
+    } else if (chest.kind === 'elite') {
+      const eliteTypes: Array<WeaponType | 'big_shield' | 'health_pack' | 'ammo_box' | 'storm_guard' | 'magnet'> = [
+        'sniper', 'dmr', 'minigun', 'launcher', 'energy_blaster', 'big_shield', 'health_pack', 'ammo_box', 'storm_guard', 'magnet',
+      ];
+      for (let index = 0; index < 6; index += 1) {
+        const type = eliteTypes[Math.floor(ctx.rng() * eliteTypes.length)];
+        const angle = ctx.rng() * TWO_PI;
+        const distance = Math.sqrt(ctx.rng()) * 78;
+        const x = clamp(chest.x + Math.cos(angle) * distance, LAND_MARGIN + 24, WORLD_W - LAND_MARGIN - 24);
+        const y = clamp(chest.y + Math.sin(angle) * distance, LAND_MARGIN + 24, WORLD_H - LAND_MARGIN - 24);
+        const amount = type === 'big_shield' ? 50 : type === 'health_pack' ? 60 : type === 'ammo_box' ? 80 : type === 'storm_guard' || type === 'magnet' ? 1 : 1;
+        const weaponAmmo = isWeaponType(type) ? startingWeaponAmmo(type) : undefined;
+        const epic = type === 'energy_blaster' || type === 'minigun' || type === 'launcher' || type === 'sniper';
+        state.loot.push({ id: makeId(state, 'elite_loot'), x, y, type, amount, rarity: epic ? 'epic' : 'rare', ...(weaponAmmo ?? {}) });
       }
     } else {
       const type = randomEventLootType(ctx);
@@ -2303,6 +2324,9 @@ function tryPickup(state: FortmoddState, player: Player, ctx: any): void {
       };
       // Every chest reward appears on the floor. Players and bots need a separate interaction to collect it.
       state.loot.push(item);
+    }
+    if ((chest.kind === 'supply' || chest.kind === 'elite') && state.dynamicEvent?.chestId === chest.id) {
+      state.dynamicEvent.endFrame = Math.min(state.dynamicEvent.endFrame, state.roundFrame + 60);
     }
     return;
   }
@@ -2385,8 +2409,16 @@ function finishReload(player: Player): void {
   player.reloading = false;
 }
 
-function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string): void {
+function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string, sourceX?: number, sourceY?: number, critical = false): void {
   if (target.eliminated || target.deadFrames > 0) return;
+  const sourcePlayer = attackerId ? state.players[attackerId] : undefined;
+  target.lastAttackerId = sourcePlayer && sourcePlayer.id !== target.id ? sourcePlayer.id : null;
+  target.lastDamageCritical = critical;
+  if (sourcePlayer && sourcePlayer.id !== target.id) {
+    target.lastDamageX = sourcePlayer.x; target.lastDamageY = sourcePlayer.y;
+  } else if (Number.isFinite(sourceX) && Number.isFinite(sourceY)) {
+    target.lastDamageX = sourceX; target.lastDamageY = sourceY;
+  }
   const effectiveDamage = Math.min(Math.max(0, target.shield) + Math.max(0, target.health), Math.max(0, amount));
   if (attackerId && attackerId !== target.id && effectiveDamage > 0) {
     const attacker = state.players[attackerId];
@@ -2598,14 +2630,14 @@ function updateDebris(state: FortmoddState): void {
   state.fallenTrees = state.fallenTrees.filter((tree) => tree.life > 0);
 }
 
-function explodeAt(state: FortmoddState, owner: string, x: number, y: number, radius: number, damage: number, playerIds?: string[]): void {
+function explodeAt(state: FortmoddState, owner: string, x: number, y: number, radius: number, damage: number, playerIds?: string[], critical = false): void {
   state.explosions.push({ id: makeId(state, 'explosion'), owner, x, y, radius, life: 10, maxLife: 10 });
   const orderedPlayerIds = playerIds ?? Object.keys(state.players).sort();
   for (const id of orderedPlayerIds) {
     const player = state.players[id];
     if (!player || player.eliminated || player.deadFrames > 0 || player.health <= 0) continue;
     const distance = Math.sqrt(distanceSquared(x, y, player.x, player.y));
-    if (distance <= radius) damagePlayer(state, player, Math.max(8, Math.round(damage * (1 - distance / radius * 0.52))), owner);
+    if (distance <= radius) damagePlayer(state, player, Math.max(8, Math.round(damage * (1 - distance / radius * 0.52))), owner, x, y, critical);
   }
   for (const vehicle of state.vehicles) {
     const distance = Math.sqrt(distanceSquared(x, y, vehicle.x, vehicle.y));
@@ -2693,7 +2725,7 @@ function updateBullet(state: FortmoddState, bullet: Bullet, playerIds?: string[]
     if (npc.health <= 0) continue;
     if (distanceSquared(bullet.x, bullet.y, npc.x, npc.y) <= 15 * 15) {
       if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
-      else damageNPC(state, npc, bullet.damage);
+      else damageNPC(state, npc, bullet.damage * (bullet.critical ? 1.5 : 1));
       bullet.life = 0;
       return;
     }
@@ -2704,7 +2736,7 @@ function updateBullet(state: FortmoddState, bullet: Bullet, playerIds?: string[]
     if (id === bullet.owner || target.eliminated || target.deadFrames > 0) continue;
     if (distanceSquared(bullet.x, bullet.y, target.x, target.y) <= (PLAYER_R + 3) * (PLAYER_R + 3)) {
       if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
-      else damagePlayer(state, target, bullet.damage, bullet.owner);
+      else damagePlayer(state, target, bullet.damage * (bullet.critical ? 1.5 : 1), bullet.owner, bullet.x, bullet.y, !!bullet.critical);
       bullet.life = 0;
       return;
     }
@@ -2731,6 +2763,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
       x: player.x + Math.cos(angle) * 20,
       y: player.y + Math.sin(angle) * 20,
       vx, vy, damage: stats.damage, life: 46,
+      critical: weapon.type !== 'launcher' && weapon.type !== 'grenade' && ctx.rng() < 0.08,
       ...((weapon.type === 'launcher' || weapon.type === 'grenade') ? { explosionRadius: weapon.type === 'grenade' ? 112 : 96 } : {}),
     });
   }
@@ -2738,7 +2771,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '36',
+  version: '40',
   // Deterministic Rapier 2D is supplied through the modd.io SDK driver; no local runtime/WASM folder is vendored.
   physics: rapier(RAPIER, { gravity: { x: 0, y: 0 }, timestep: 1 / 20 }),
   // Keep whole-world prediction to preserve the current immediate-input behavior.
@@ -3079,7 +3112,7 @@ export default defineSim({
       const outsideStorm = distanceSquared(player.x, player.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius;
       const overtime = state.roundFrame >= ROUND_DURATION_FRAMES;
       if (player.stormGuardFrames <= 0 && state.roundFrame % 20 === 0 && (outsideStorm || overtime)) {
-        damagePlayer(state, player, overtime ? 12 : 4);
+        damagePlayer(state, player, overtime ? 12 : 4, undefined, state.storm.x, state.storm.y);
       }
 
       player.prevBuild = player.build;
