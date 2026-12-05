@@ -1531,7 +1531,8 @@ function buildingWallRects(building: Obstacle): Rect[] {
 }
 
 const GROUND_CHUNK_SIZE = 1024;
-const GROUND_CACHE_SCALE = 0.5;
+// 0.75× terrain chunks retain more fine detail without doubling the full-resolution cache memory.
+const GROUND_CACHE_SCALE = 0.75;
 const groundChunkCache = new Map<string, HTMLCanvasElement>();
 let groundCacheMapSignature = '';
 

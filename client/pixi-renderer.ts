@@ -146,7 +146,8 @@ export class PixiCanvasContext {
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.width = Math.max(320, canvas.clientWidth || window.innerWidth);
     this.height = Math.max(240, canvas.clientHeight || window.innerHeight);
-    const resolution = Math.min(window.devicePixelRatio || 1, 1.35);
+    // Higher-DPI output sharpens the scene on modern screens while capping extreme GPU costs.
+    const resolution = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2);
     this.ready = this.app.init({
       canvas,
       width: this.width,
@@ -359,7 +360,7 @@ export class PixiCanvasContext {
     const css = typeof color === 'string' ? cssColor(color) : { color: 0xffffff, alpha: 1 };
     const cacheKey = `${font.family}|${font.size}|${font.weight}|${css.color}`;
     let style = this.styleCache.get(cacheKey);
-    if (!style) { style = new TextStyle({ fontFamily: font.family, fontSize: font.size, fontWeight: font.weight as any, fill: colorHex(css.color), resolution: Math.min(window.devicePixelRatio || 1, 1.35) }); this.styleCache.set(cacheKey, style); }
+    if (!style) { style = new TextStyle({ fontFamily: font.family, fontSize: font.size, fontWeight: font.weight as any, fill: colorHex(css.color), resolution: Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2) }); this.styleCache.set(cacheKey, style); }
     const node = this.getText(style, value);
     const p = transformPoint(this.state.transform, x, y); const scale = scaleOf(this.state.transform);
     const localWidth = this.measureText(value).width;
