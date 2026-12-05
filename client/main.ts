@@ -8,8 +8,8 @@ const BUILD_SIZE = 48;
 const WALL_WOOD_COST = 10;
 const WALL_MAX_HP = 150;
 const MAX_BUILD_DISTANCE = 120; // short building reach: 71% less than the previous 420 units
-const CAMERA_ZOOM_DESKTOP = 0.82; // show more of the map around players and bots
-const CAMERA_ZOOM_MOBILE = 0.72;
+const CAMERA_ZOOM_DESKTOP = 1.20; // zoom in: show less map and keep the player larger on screen
+const CAMERA_ZOOM_MOBILE = 1.05; // closer framing on narrow screens too
 function cameraZoomForWidth(width: number): number { return width < 520 ? CAMERA_ZOOM_MOBILE : CAMERA_ZOOM_DESKTOP; }
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const VICTORY_FRAMES = 200; // winner scoreboard remains for ten seconds
