@@ -1,4 +1,5 @@
 import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchRoom } from '@moddio/client/browser';
+import { Sound, sound } from '@pixi/sound';
 import { PixiCanvasContext } from './pixi-renderer';
 
 const WORLD_W = 6000;
@@ -241,7 +242,7 @@ type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | '
 type Player = {
   id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number; vehicleId?: string | null;
   deadFrames: number; eliminated?: boolean; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
-  reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number;
+  reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX?: number; flightOffsetY?: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
   careerProfile?: CareerProfile; careerLoaded?: boolean; disconnected?: boolean;
   lastAttackerId?: string | null; lastDamageX?: number; lastDamageY?: number; lastDamageCritical?: boolean;
@@ -330,6 +331,8 @@ function capturePositionSnapshots(state: GameState, frame: number, now: number):
   if (phaseKey !== positionHistoryPhaseKey) { positionHistory.clear(); positionHistoryPhaseKey = phaseKey; }
   const active = new Set<string>();
   for (const player of Object.values(state.players ?? {})) {
+    // Passengers are rendered relative to the plane buffer, never from their own history.
+    if (player.inPlane && state.plane?.active) continue;
     const mode = `${!!player.eliminated}:${player.deadFrames > 0}:${!!player.inPlane}:${!!player.parachuting}:${player.vehicleId ?? ''}`;
     appendPositionSnapshot(`player:${player.id}`, player, frame, now, mode, active);
   }
@@ -381,8 +384,32 @@ function mapBufferedCollection<T>(items: T[] | undefined, buffer: (item: T) => T
 }
 
 function stateForBufferedRendering(state: GameState, localId: string, now: number): GameState {
+  // Buffer the plane only once, then make all passengers share that exact rendered
+  // position plus their fixed seat offset. Independently interpolating every player
+  // while the plane moves makes them appear to drift off and re-enter the aircraft.
+  const sourcePlane = state.plane;
+  let plane = sourcePlane;
+  if (sourcePlane?.active) {
+    const candidate = bufferedEntity('plane', { id: 'main', ...sourcePlane }, 'active', now);
+    if (candidate.x !== sourcePlane.x || candidate.y !== sourcePlane.y || candidate.angle !== sourcePlane.angle) {
+      plane = { ...sourcePlane, x: candidate.x, y: candidate.y, angle: candidate.angle };
+    }
+  }
+
   let players: Record<string, Player> | null = null;
   for (const [id, player] of Object.entries(state.players ?? {})) {
+    if (player.inPlane && sourcePlane?.active && plane?.active) {
+      const seatOffsetX = typeof player.flightOffsetX === 'number' ? player.flightOffsetX : player.x - sourcePlane.x;
+      const seatOffsetY = typeof player.flightOffsetY === 'number' ? player.flightOffsetY : player.y - sourcePlane.y;
+      const syncedPassenger = { ...player, x: plane.x + seatOffsetX, y: plane.y + seatOffsetY };
+      if (Math.abs(syncedPassenger.x - player.x) > 0.001 || Math.abs(syncedPassenger.y - player.y) > 0.001) {
+        if (!players) players = { ...state.players };
+        players[id] = syncedPassenger;
+      }
+      // Includes the local player: while aboard, everyone is rendered in the same
+      // coordinate space as the interpolated plane. Simulation inputs remain untouched.
+      continue;
+    }
     if (id === localId) continue;
     const mode = `${!!player.eliminated}:${player.deadFrames > 0}:${!!player.inPlane}:${!!player.parachuting}:${player.vehicleId ?? ''}`;
     const buffered = bufferedEntity('player', player, mode, now);
@@ -392,17 +419,9 @@ function stateForBufferedRendering(state: GameState, localId: string, now: numbe
   const npcs = mapBufferedCollection(state.npcs, (item) => bufferedEntity('npc', item, `${item.kind}:${item.health <= 0}`, now));
   const physicsProps = mapBufferedCollection(state.physicsProps, (item) => bufferedEntity('prop', item, item.kind, now));
   const debris = mapBufferedCollection(state.debris, (item) => item.physicsBody !== undefined ? bufferedEntity('debris', item, String(item.physicsBody ?? ''), now) : item);
-  let plane = state.plane;
-  if (state.plane?.active) {
-    const candidate = bufferedEntity('plane', { id: 'main', ...state.plane }, 'active', now);
-    if (candidate.x !== state.plane.x || candidate.y !== state.plane.y || candidate.angle !== state.plane.angle) {
-      plane = { ...state.plane, x: candidate.x, y: candidate.y, angle: candidate.angle };
-    }
-  }
   if (!players && vehicles === state.vehicles && npcs === state.npcs && physicsProps === state.physicsProps && debris === state.debris && plane === state.plane) return state;
   return { ...state, players: players ?? state.players, vehicles, npcs, physicsProps, debris, plane };
 }
-
 function correctionOffset(filter: { offsetX: number; offsetY: number; offsetAt: number }, now: number): { x: number; y: number } {
   const age = Math.max(0, now - filter.offsetAt);
   const weight = Math.exp(-age / CORRECTION_BLEND_MS);
@@ -776,30 +795,17 @@ function loadAudioSettings(): AudioSettings {
 }
 let audioSettings = loadAudioSettings();
 function persistAudioSettings(): void { try { localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(audioSettings)); } catch { /* storage can be disabled in private or embedded sessions */ } }
-type AudioVoicePool = { voices: HTMLAudioElement[]; cursor: number; baseVolume: number; url: string; category: AudioCategory };
+type AudioVoicePool = { alias: string | null; baseVolume: number; url: string; category: AudioCategory };
 function effectiveAudioVolume(pool: Pick<AudioVoicePool, 'baseVolume' | 'category'>, attenuation = 1): number {
   if (audioSettings.muted) return 0;
   return Math.max(0, Math.min(1, pool.baseVolume * attenuation * audioSettings.master * audioSettings[pool.category]));
 }
 const weaponSoundFamily: Record<string, ShotSoundFamily> = {
-  pistol: 'pistol',
-  heavy_pistol: 'pistol',
-  rifle: 'rifle',
-  smg: 'rifle',
-  sniper: 'rifle',
-  burst: 'rifle',
-  carbine: 'rifle',
-  dmr: 'rifle',
-  minigun: 'minigun',
-  launcher: 'shotgun',
-  grenade: 'shotgun',
-  energy_blaster: 'rifle',
-  shotgun: 'shotgun',
+  pistol: 'pistol', heavy_pistol: 'pistol', rifle: 'rifle', smg: 'rifle', sniper: 'rifle',
+  burst: 'rifle', carbine: 'rifle', dmr: 'rifle', minigun: 'minigun', launcher: 'shotgun',
+  grenade: 'shotgun', energy_blaster: 'rifle', shotgun: 'shotgun',
 };
 
-// Keep every asset URL literal and relative to client/main.ts. This is the URL
-// pattern used by the earlier working build, and lets the SDK bundler include
-// the files from the project's top-level assets/ folder.
 const weaponAudioUrls: Record<ShotSoundFamily, string> = {
   pistol: new URL('../assets/fire_pistol.mp3', import.meta.url).href,
   rifle: new URL('../assets/fire_rifle.mp3', import.meta.url).href,
@@ -808,76 +814,63 @@ const weaponAudioUrls: Record<ShotSoundFamily, string> = {
 };
 const reloadAudioUrl = new URL('../assets/reload.mp3', import.meta.url).href;
 const deathAudioUrl = new URL('../assets/man_scream1.mp3', import.meta.url).href;
+const itemPickupAudioUrl = new URL('../assets/item_pickup.wav', import.meta.url).href;
+const explosionAudioUrl = new URL('../assets/explosion.wav', import.meta.url).href;
 
-function makeAudioPool(url: string, voiceCount: number, baseVolume: number, category: AudioCategory): AudioVoicePool {
-  const voices = Array.from({ length: voiceCount }, () => {
-    const audio = new Audio(url);
-    audio.preload = 'auto';
-    audio.volume = audioSettings.muted ? 0 : Math.max(0, Math.min(1, baseVolume * audioSettings.master * audioSettings[category]));
-    audio.addEventListener('error', () => {
-      console.error(`[Fortmodd audio] Failed to load ${url}; media error code: ${audio.error?.code ?? 'unknown'}.`);
-    });
-    audio.load();
-    return audio;
-  });
-  return { voices, cursor: 0, baseVolume, url, category };
+function makeAudioPool(alias: string, url: string, baseVolume: number, category: AudioCategory): AudioVoicePool {
+  sound.add(alias, { url, preload: true, volume: effectiveAudioVolume({ baseVolume, category }, 1), singleInstance: false });
+  return { alias, baseVolume, url, category };
 }
-
 const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
-  pistol: makeAudioPool(weaponAudioUrls.pistol, 3, 0.42, 'weapons'),
-  rifle: makeAudioPool(weaponAudioUrls.rifle, 5, 0.3, 'weapons'),
-  shotgun: makeAudioPool(weaponAudioUrls.shotgun, 2, 0.42, 'weapons'),
-  // Dedicated looping voices are created only for active minigun shooters. Avoid preloading four unused duplicate loops.
-  minigun: { voices: [], cursor: 0, baseVolume: 0.32, url: weaponAudioUrls.minigun, category: 'weapons' },
+  pistol: makeAudioPool('fortmodd:pistol', weaponAudioUrls.pistol, 0.42, 'weapons'),
+  rifle: makeAudioPool('fortmodd:rifle', weaponAudioUrls.rifle, 0.30, 'weapons'),
+  shotgun: makeAudioPool('fortmodd:shotgun', weaponAudioUrls.shotgun, 0.42, 'weapons'),
+  // Dedicated Sound instances are created only for active minigun shooters.
+  minigun: { alias: null, baseVolume: 0.32, url: weaponAudioUrls.minigun, category: 'weapons' },
 };
-const reloadSoundPool = makeAudioPool(reloadAudioUrl, 3, 0.5, 'effects');
-const deathSoundPool = makeAudioPool(deathAudioUrl, 4, 0.58, 'effects');
-const itemPickupPool = makeAudioPool(new URL('../assets/item_pickup.wav', import.meta.url).href, 4, 0.45, 'effects');
-const explosionPool = makeAudioPool(new URL('../assets/explosion.wav', import.meta.url).href, 4, 0.42, 'effects');
+const reloadSoundPool = makeAudioPool('fortmodd:reload', reloadAudioUrl, 0.5, 'effects');
+const deathSoundPool = makeAudioPool('fortmodd:death', deathAudioUrl, 0.58, 'effects');
+const itemPickupPool = makeAudioPool('fortmodd:item-pickup', itemPickupAudioUrl, 0.45, 'effects');
+const explosionPool = makeAudioPool('fortmodd:explosion', explosionAudioUrl, 0.42, 'effects');
 
+function logSoundFailure(url: string, error: unknown): void {
+  const name = error instanceof Error ? error.name : 'UnknownError';
+  console.error(`[Fortmodd @pixi/sound] Playback failed for ${url} (${name}).`, error);
+}
 function playSpatialSound(pool: AudioVoicePool, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
+  if (!pool.alias) return;
   const distance = Math.hypot(sourceX - listenerX, sourceY - listenerY);
   const maxDistance = 2600;
   if (!isLocalSource && distance > maxDistance) return;
   const attenuation = isLocalSource ? 1 : Math.pow(Math.max(0.05, 1 - distance / maxDistance), 1.12);
-  const volume = effectiveAudioVolume(pool, attenuation);
-  if (volume <= 0.001 || pool.voices.length === 0) return;
-  const audio = pool.voices[pool.cursor];
-  pool.cursor = (pool.cursor + 1) % pool.voices.length;
+  if (effectiveAudioVolume(pool, 1) <= 0.001) return;
   try {
-    audio.pause();
-    try { audio.currentTime = 0; } catch { /* browser may still be loading metadata */ }
-    audio.volume = volume;
-    audio.muted = false;
-    const result = audio.play();
-    if (result && typeof result.catch === 'function') {
-      void result.catch((error: unknown) => {
-        const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[Fortmodd audio] Playback failed for ${pool.url} (${name}).`, error);
-      });
+    const result = sound.play(pool.alias, { volume: attenuation, loop: false, singleInstance: false });
+    if (result && typeof (result as Promise<unknown>).catch === 'function') {
+      void (result as Promise<unknown>).catch((error: unknown) => logSoundFailure(pool.url, error));
     }
-  } catch (error) {
-    console.error(`[Fortmodd audio] Could not play ${pool.url}.`, error);
-  }
+  } catch (error) { logSoundFailure(pool.url, error); }
+}
+function updateAudioPoolVolumes(): void {
+  const pools = [weaponSoundPools.pistol, weaponSoundPools.rifle, weaponSoundPools.shotgun, reloadSoundPool, deathSoundPool, itemPickupPool, explosionPool];
+  for (const pool of pools) if (pool.alias) sound.volume(pool.alias, effectiveAudioVolume(pool, 1));
 }
 
-
-function playWeaponShotSound(family: ShotSoundFamily, ownerId: string, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
-  // The minigun sample is a continuous firing loop, managed separately below so it
-  // starts with the first confirmed shot and stops shortly after the final shot.
+function playWeaponShotSound(family: ShotSoundFamily, _ownerId: string, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
+  // The minigun is handled as a continuous loop per shooter.
   if (family === 'minigun') return;
   playSpatialSound(weaponSoundPools[family], sourceX, sourceY, listenerX, listenerY, isLocalSource);
 }
 
-type MinigunLoopVoice = { audio: HTMLAudioElement; lastFireAt: number; x: number; y: number; isLocalSource: boolean; lastPlayAttemptAt: number };
+type MinigunLoopVoice = { sound: Sound; instance: any | null; loading: boolean; lastFireAt: number; x: number; y: number; isLocalSource: boolean; lastPlayAttemptAt: number };
 const minigunLoopVoices = new Map<string, MinigunLoopVoice>();
 const MINIGUN_LOOP_RELEASE_MS = 240;
 
 function stopMinigunLoop(ownerId: string): void {
   const voice = minigunLoopVoices.get(ownerId);
   if (!voice) return;
-  voice.audio.pause();
-  try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
+  try { voice.instance?.stop?.(); } catch { /* instance may already be finished */ }
+  try { voice.sound.stop(); voice.sound.destroy(); } catch { /* cleanup is best-effort */ }
   minigunLoopVoices.delete(ownerId);
 }
 
@@ -889,13 +882,8 @@ function updateMinigunLoopSounds(firedOwners: Set<string>, players: Record<strin
     if (!player || weapon?.type !== 'minigun' || player.eliminated || player.deadFrames > 0 || player.health <= 0 || player.inPlane || player.parachuting) continue;
     let voice = minigunLoopVoices.get(ownerId);
     if (!voice) {
-      const audio = new Audio(weaponAudioUrls.minigun);
-      audio.preload = 'auto';
-      audio.loop = true;
-      audio.volume = 0;
-      audio.addEventListener('error', () => console.error(`[Fortmodd audio] Failed to load minigun loop ${weaponAudioUrls.minigun}.`));
-      audio.load();
-      voice = { audio, lastFireAt: now, x: player.x, y: player.y, isLocalSource: ownerId === localId, lastPlayAttemptAt: -Infinity };
+      const loopSound = Sound.from({ url: weaponAudioUrls.minigun, preload: true, loop: true, volume: effectiveAudioVolume(weaponSoundPools.minigun, 1) });
+      voice = { sound: loopSound, instance: null, loading: false, lastFireAt: now, x: player.x, y: player.y, isLocalSource: ownerId === localId, lastPlayAttemptAt: -Infinity };
       minigunLoopVoices.set(ownerId, voice);
     }
     voice.lastFireAt = now;
@@ -908,38 +896,50 @@ function updateMinigunLoopSounds(firedOwners: Set<string>, players: Record<strin
     const player = players[ownerId];
     const weapon = player?.weapons?.[Math.max(0, Math.min(2, player.activeSlot ?? 0))] ?? null;
     const stopped = !player || player.eliminated || player.deadFrames > 0 || player.health <= 0 || player.inPlane || player.parachuting || weapon?.type !== 'minigun' || now - voice.lastFireAt > MINIGUN_LOOP_RELEASE_MS;
-    if (stopped) {
-      stopMinigunLoop(ownerId);
-      continue;
-    }
+    if (stopped) { stopMinigunLoop(ownerId); continue; }
 
-    // Follow the current replicated/predicted position while the shooter keeps firing.
     voice.x = player.x;
     voice.y = player.y;
+    voice.sound.volume = effectiveAudioVolume(weaponSoundPools.minigun, 1);
     const distance = Math.hypot(voice.x - listenerX, voice.y - listenerY);
     const maxDistance = 2600;
     const audible = voice.isLocalSource || distance <= maxDistance;
     const attenuation = voice.isLocalSource ? 1 : Math.pow(Math.max(0, 1 - distance / maxDistance), 1.12);
-    const loopVolume = effectiveAudioVolume(weaponSoundPools.minigun, attenuation);
-    voice.audio.volume = loopVolume;
-    if (loopVolume <= 0.001 && !voice.audio.paused) {
-      voice.audio.pause();
-      try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
-    } else if (audible && loopVolume > 0.001 && voice.audio.paused && now - voice.lastPlayAttemptAt >= 350) {
-      voice.lastPlayAttemptAt = now;
-      try { voice.audio.currentTime = 0; } catch { /* metadata may still be loading */ }
-      const result = voice.audio.play();
-      if (result && typeof result.catch === 'function') {
-        void result.catch((error: unknown) => {
-          const name = error instanceof Error ? error.name : 'UnknownError';
-          console.error(`[Fortmodd audio] Minigun loop playback failed (${name}).`, error);
-        });
-      }
-    } else if (!audible && !voice.audio.paused) {
-      // Do not waste audio voices on shooters far outside the spatial hearing range.
-      voice.audio.pause();
-      try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
+    const parentVolume = effectiveAudioVolume(weaponSoundPools.minigun, 1);
+
+    if (!audible || parentVolume <= 0.001) {
+      if (voice.instance && !voice.instance.paused) voice.instance.paused = true;
+      continue;
     }
+    if (voice.instance) {
+      voice.instance.volume = attenuation;
+      if (voice.instance.paused) voice.instance.paused = false;
+      continue;
+    }
+    if (voice.loading || now - voice.lastPlayAttemptAt < 350) continue;
+    voice.lastPlayAttemptAt = now;
+    voice.loading = true;
+    try {
+      const result = voice.sound.play({ loop: true, volume: attenuation });
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        void (result as Promise<any>).then((instance: any) => {
+          voice.loading = false;
+          if (minigunLoopVoices.get(ownerId) !== voice) { instance?.stop?.(); return; }
+          voice.instance = instance;
+          const latestLocal = latestGameState?.players?.[currentGame?.player ?? ''];
+          const latestShooter = latestGameState?.players?.[ownerId];
+          const currentDistance = latestLocal && latestShooter ? Math.hypot(latestShooter.x - latestLocal.x, latestShooter.y - latestLocal.y) : Math.hypot(voice.x - listenerX, voice.y - listenerY);
+          const stillAudible = voice.isLocalSource || currentDistance <= maxDistance;
+          const currentAttenuation = voice.isLocalSource ? 1 : Math.pow(Math.max(0, 1 - currentDistance / maxDistance), 1.12);
+          instance.volume = currentAttenuation;
+          if (!stillAudible || effectiveAudioVolume(weaponSoundPools.minigun, 1) <= 0.001) instance.paused = true;
+        }).catch((error: unknown) => { voice.loading = false; logSoundFailure(weaponAudioUrls.minigun, error); });
+      } else {
+        voice.loading = false;
+        voice.instance = result as any;
+        if (voice.instance) voice.instance.volume = attenuation;
+      }
+    } catch (error) { voice.loading = false; logSoundFailure(weaponAudioUrls.minigun, error); }
   }
 }
 
@@ -1085,15 +1085,18 @@ function syncAudioSettingsUI(): void {
 function applyAudioSettings(): void {
   persistAudioSettings();
   syncAudioSettingsUI();
-  const pools = [weaponSoundPools.pistol, weaponSoundPools.rifle, weaponSoundPools.shotgun, weaponSoundPools.minigun, reloadSoundPool, deathSoundPool, itemPickupPool, explosionPool];
-  for (const pool of pools) for (const audio of pool.voices) audio.volume = effectiveAudioVolume(pool, 1);
+  updateAudioPoolVolumes();
   for (const voice of minigunLoopVoices.values()) {
-    const distance = Math.hypot(voice.x - (latestGameState?.players?.[currentGame?.player ?? '']?.x ?? voice.x), voice.y - (latestGameState?.players?.[currentGame?.player ?? '']?.y ?? voice.y));
+    voice.sound.volume = effectiveAudioVolume(weaponSoundPools.minigun, 1);
+    const listener = latestGameState?.players?.[currentGame?.player ?? ''];
+    const distance = listener ? Math.hypot(voice.x - listener.x, voice.y - listener.y) : 0;
     const attenuation = voice.isLocalSource ? 1 : Math.pow(Math.max(0, 1 - distance / 2600), 1.12);
-    voice.audio.volume = effectiveAudioVolume(weaponSoundPools.minigun, attenuation);
+    if (voice.instance) {
+      voice.instance.volume = attenuation;
+      if (effectiveAudioVolume(weaponSoundPools.minigun, 1) <= 0.001) voice.instance.paused = true;
+    }
   }
 }
-
 function installAudioSettingsControls(): void {
   syncAudioSettingsUI();
   const connect = (slider: HTMLInputElement | null, key: 'master' | 'weapons' | 'effects') => {
@@ -3226,6 +3229,7 @@ if (returnMatchButton) returnMatchButton.addEventListener('click', () => setMenu
 if (refreshServersButton) refreshServersButton.addEventListener('click', () => { void refreshServerList(); });
 if (menuToggleButton) menuToggleButton.addEventListener('click', () => { void showServerMenu(false); });
 installAudioSettingsControls();
+updateAudioPoolVolumes();
 spectatorPrevButton?.addEventListener('click', () => cycleSpectatorTarget(-1));
 spectatorNextButton?.addEventListener('click', () => cycleSpectatorTarget(1));
 window.addEventListener('keydown', (event: KeyboardEvent) => {
