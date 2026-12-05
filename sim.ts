@@ -87,6 +87,15 @@ type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: num
 type NPCKind = 'guard' | 'scout' | 'merchant';
 type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number; physicsBody?: number | null };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
+type CareerProfileData = {
+  wins: number; matches: number; totalKills: number; totalDamage: number; bestKills: number;
+  bestDamage: number; poiVisits: number; lootFinds: number; vehicleTicks: number; unlockedTitles: string[];
+};
+type CareerProgressTracker = {
+  loaded: boolean; lastKills: number; lastDamage: number; lastWins: number; round: number;
+  roundKills: number; roundDamage: number; visitedPois: string[]; lastLootScore: number; lastPhase: string;
+  dirty: boolean; nextSaveFrame: number;
+};
 type Player = {
   id: string; name: string; isBot: boolean; eliminated: boolean; x: number; y: number; aim: number;
   moveX: number; moveY: number; fire: boolean; build: boolean; buildConfirm: boolean; cursorX: number; cursorY: number; pickup: boolean; reloadRequest: boolean; drop: boolean;
@@ -97,10 +106,12 @@ type Player = {
   health: number; shield: number; deadFrames: number; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number;
   wood: number; weapons: (WeaponStack | null)[]; activeSlot: number; vehicleId: string | null; physicsBody: number | null;
   cooldown: number; reloadFrames: number; reloading: boolean;
+  careerProfile?: CareerProfileData; careerLoaded?: boolean; disconnected?: boolean;
 };
 
 type FortmoddState = {
   players: Record<string, Player>;
+  careerTrackers: Record<string, CareerProgressTracker>;
   winsById: Record<string, number>;
   pois: PointOfInterest[];
   vehicles: Vehicle[];
@@ -131,6 +142,169 @@ type FortmoddState = {
   phaseFrame: number;
   winnerId: string | null;
 };
+
+const CAREER_TITLE_RULES: Array<[string, (profile: CareerProfileData) => boolean]> = [
+  ['Trailblazer', (profile) => profile.poiVisits >= 5],
+  ['Scavenger', (profile) => profile.lootFinds >= 25],
+  ['Driver', (profile) => profile.vehicleTicks >= 600],
+  ['Champion', (profile) => profile.wins >= 3],
+  ['Veteran', (profile) => profile.matches >= 10],
+];
+
+function normalizeCareerProfile(value: unknown): CareerProfileData {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const read = (key: string): number => {
+    const v = source[key];
+    return typeof v === 'number' && Number.isFinite(v) ? Math.min(2_000_000_000, Math.max(0, Math.floor(v))) : 0;
+  };
+  const titles: string[] = [];
+  if (Array.isArray(source.unlockedTitles)) {
+    for (const title of source.unlockedTitles) {
+      if (typeof title === 'string' && CAREER_TITLE_RULES.some(([known]) => known === title) && !titles.includes(title)) titles.push(title);
+    }
+  }
+  titles.sort();
+  const profile: CareerProfileData = {
+    wins: read('wins'), matches: read('matches'), totalKills: read('totalKills'), totalDamage: read('totalDamage'),
+    bestKills: read('bestKills'), bestDamage: read('bestDamage'), poiVisits: read('poiVisits'),
+    lootFinds: read('lootFinds'), vehicleTicks: read('vehicleTicks'), unlockedTitles: titles,
+  };
+  for (const [title, unlocked] of CAREER_TITLE_RULES) {
+    if (unlocked(profile) && !profile.unlockedTitles.includes(title)) profile.unlockedTitles.push(title);
+  }
+  return profile;
+}
+
+function careerLootScore(player: Player): number {
+  let weaponScore = 0;
+  for (const weapon of player.weapons) {
+    if (weapon) weaponScore += 25 + Math.max(0, weapon.reserve) * 0.2 + Math.max(0, weapon.ammo) * 0.15;
+  }
+  return weaponScore + Math.max(0, player.health) + Math.max(0, player.shield) * 1.2
+    + Math.max(0, player.wood) * 0.75 + Math.max(0, player.coins) * 2
+    + Math.max(0, player.speedBoostFrames) * 0.08 + Math.max(0, player.stormGuardFrames) * 0.08
+    + Math.max(0, player.magnetFrames) * 0.08;
+}
+
+function createCareerTracker(player: Player, state: FortmoddState, frame: number, loaded: boolean): CareerProgressTracker {
+  return {
+    loaded, lastKills: Math.max(0, player.kills), lastDamage: Math.max(0, player.damageDealt),
+    lastWins: Math.max(0, player.wins), round: state.round, roundKills: Math.max(0, player.kills),
+    roundDamage: Math.max(0, player.damageDealt), visitedPois: [], lastLootScore: careerLootScore(player),
+    dirty: false, nextSaveFrame: frame + 100, lastPhase: state.phase,
+  };
+}
+
+function updateCareerProgressAuthoritative(state: FortmoddState, ctx: any): void {
+  const ids = Object.keys(state.players).sort();
+  for (const id of ids) {
+    const player = state.players[id];
+    if (!player || player.isBot || !player.careerLoaded || !player.careerProfile) continue;
+    let tracker = state.careerTrackers[id];
+    if (!tracker) {
+      tracker = createCareerTracker(player, state, ctx.frame, true);
+      state.careerTrackers[id] = tracker;
+    }
+    if (!tracker.loaded) {
+      tracker = createCareerTracker(player, state, ctx.frame, true);
+      state.careerTrackers[id] = tracker;
+    }
+    const profile = player.careerProfile;
+    let changed = false;
+    let urgent = false;
+    const currentKills = Math.max(0, player.kills);
+    const currentDamage = Math.max(0, player.damageDealt);
+    const currentWins = Math.max(0, player.wins);
+
+    if (state.phase === 'victory' && tracker.lastPhase !== 'victory' && tracker.round > 0) {
+      profile.matches += 1;
+      profile.bestKills = Math.max(profile.bestKills, tracker.roundKills);
+      profile.bestDamage = Math.max(profile.bestDamage, tracker.roundDamage);
+      changed = true;
+      urgent = true;
+    }
+    tracker.lastPhase = state.phase;
+
+    if (state.round > tracker.round) {
+      tracker.round = state.round;
+      tracker.roundKills = currentKills;
+      tracker.roundDamage = currentDamage;
+      tracker.visitedPois = [];
+      tracker.lastKills = currentKills;
+      tracker.lastDamage = currentDamage;
+    } else {
+      if (currentKills >= tracker.lastKills) {
+        const delta = currentKills - tracker.lastKills;
+        if (delta > 0) { profile.totalKills += delta; changed = true; }
+      }
+      if (currentDamage >= tracker.lastDamage) {
+        const delta = currentDamage - tracker.lastDamage;
+        if (delta > 0) { profile.totalDamage += delta; changed = true; }
+      }
+      tracker.lastKills = currentKills;
+      tracker.lastDamage = currentDamage;
+      tracker.roundKills = Math.max(tracker.roundKills, currentKills);
+      tracker.roundDamage = Math.max(tracker.roundDamage, currentDamage);
+      const oldBestKills = profile.bestKills;
+      const oldBestDamage = profile.bestDamage;
+      profile.bestKills = Math.max(profile.bestKills, tracker.roundKills);
+      profile.bestDamage = Math.max(profile.bestDamage, tracker.roundDamage);
+      if (profile.bestKills !== oldBestKills || profile.bestDamage !== oldBestDamage) changed = true;
+    }
+
+    if (currentWins > tracker.lastWins) {
+      profile.wins += currentWins - tracker.lastWins;
+      tracker.lastWins = currentWins;
+      changed = true;
+      urgent = true;
+    } else if (currentWins < tracker.lastWins) {
+      tracker.lastWins = currentWins;
+    }
+
+    for (const poi of state.pois) {
+      if (!tracker.visitedPois.includes(poi.id) && distanceSquared(player.x, player.y, poi.x, poi.y) <= (poi.radius * 0.55) ** 2) {
+        tracker.visitedPois.push(poi.id);
+        profile.poiVisits += 1;
+        changed = true;
+      }
+    }
+
+    if (player.vehicleId && !player.disconnected) {
+      profile.vehicleTicks += 1;
+      changed = true;
+    }
+    const lootScore = careerLootScore(player);
+    if (lootScore > tracker.lastLootScore + 0.25) {
+      profile.lootFinds += 1;
+      changed = true;
+    }
+    tracker.lastLootScore = lootScore;
+
+    for (const [title, unlocked] of CAREER_TITLE_RULES) {
+      if (unlocked(profile) && !profile.unlockedTitles.includes(title)) {
+        profile.unlockedTitles.push(title);
+        changed = true;
+      }
+    }
+    if (changed) tracker.dirty = true;
+    if (tracker.dirty && (urgent || ctx.frame >= tracker.nextSaveFrame)) {
+      // Platform save effects are carried out only by the authoritative room copy.
+      ctx.out({ save: normalizeCareerProfile(profile), player: id });
+      tracker.dirty = false;
+      tracker.nextSaveFrame = ctx.frame + 100;
+    }
+  }
+}
+
+function flushCareerSave(state: FortmoddState, id: string, ctx: any): void {
+  const player = state.players[id];
+  const tracker = state.careerTrackers[id];
+  if (player && !player.isBot && player.careerLoaded && player.careerProfile && tracker?.dirty) {
+    ctx.out({ save: normalizeCareerProfile(player.careerProfile), player: id });
+    tracker.dirty = false;
+    tracker.nextSaveFrame = ctx.frame + 100;
+  }
+}
 
 function makeId(state: FortmoddState, prefix: string): string {
   const id = `${prefix}_${state.nextEntityId}`;
@@ -1553,6 +1727,7 @@ function syncBots(state: FortmoddState, ctx: any): void {
     if (!desiredIds.includes(id)) {
       destroyPlayerPhysicsBody(state.players[id], ctx.physics);
       delete state.players[id];
+      delete state.careerTrackers[id];
       removedBotIds.push(id);
     }
   }
@@ -2563,7 +2738,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '34',
+  version: '36',
   // Deterministic Rapier 2D is supplied through the modd.io SDK driver; no local runtime/WASM folder is vendored.
   physics: rapier(RAPIER, { gravity: { x: 0, y: 0 }, timestep: 1 / 20 }),
   // Keep whole-world prediction to preserve the current immediate-input behavior.
@@ -2581,6 +2756,7 @@ export default defineSim({
     const map = createMap(ctx);
     return {
       players: {},
+      careerTrackers: {},
       winsById: {},
       pois: map.pois,
       vehicles: generateVehicles(ctx, map.obstacles, map.pois),
@@ -2614,13 +2790,54 @@ export default defineSim({
   },
 
   join(state: FortmoddState, id: string, ctx, info) {
-    state.players[id] = makePlayer(state, id, (info.name || 'Player').slice(0, 18), false, ctx);
+    const player = makePlayer(state, id, (info.name || 'Player').slice(0, 18), false, ctx);
+    player.careerProfile = normalizeCareerProfile(null);
+    player.careerLoaded = false;
+    player.disconnected = false;
+    state.players[id] = player;
+    state.careerTrackers[id] = createCareerTracker(player, state, ctx.frame, false);
     syncBots(state, ctx);
   },
 
+  event(state: FortmoddState, event, ctx) {
+    if (!event || event.type !== 'careerLoaded' || typeof event.id !== 'string') return;
+    const player = state.players[event.id];
+    if (!player || player.isBot) return;
+    player.careerProfile = normalizeCareerProfile(event.save);
+    player.careerLoaded = true;
+    state.careerTrackers[event.id] = createCareerTracker(player, state, ctx.frame, true);
+  },
+
+  disconnect(state: FortmoddState, id: string, ctx) {
+    const player = state.players[id];
+    if (!player || player.isBot) return;
+    player.disconnected = true;
+    player.moveX = 0; player.moveY = 0; player.fire = false; player.build = false;
+    player.buildConfirm = false; player.pickup = false; player.reloadRequest = false;
+    player.drop = false; player.jump = false; player.slot1 = false; player.slot2 = false; player.slot3 = false;
+    flushCareerSave(state, id, ctx);
+  },
+
+  reconnect(state: FortmoddState, id: string, ctx) {
+    const player = state.players[id];
+    if (!player || player.isBot) return;
+    player.disconnected = false;
+    player.moveX = 0; player.moveY = 0; player.fire = false; player.build = false;
+    player.buildConfirm = false; player.pickup = false; player.reloadRequest = false;
+    player.drop = false; player.jump = false; player.slot1 = false; player.slot2 = false; player.slot3 = false;
+    const tracker = state.careerTrackers[id];
+    if (tracker) {
+      tracker.lastKills = player.kills; tracker.lastDamage = player.damageDealt; tracker.lastWins = player.wins;
+      tracker.round = state.round; tracker.roundKills = player.kills; tracker.roundDamage = player.damageDealt;
+      tracker.lastLootScore = careerLootScore(player); tracker.lastPhase = state.phase;
+    }
+  },
+
   leave(state: FortmoddState, id: string, ctx) {
+    flushCareerSave(state, id, ctx);
     destroyPlayerPhysicsBody(state.players[id], ctx.physics);
     delete state.players[id];
+    delete state.careerTrackers[id];
     syncBots(state, ctx);
     if (humanPlayerCount(state) === 0) {
       state.phase = 'waiting';
@@ -2632,7 +2849,7 @@ export default defineSim({
 
   onInput(state: FortmoddState, id: string, input) {
     const player = state.players[id];
-    if (!player) return;
+    if (!player || player.disconnected) return;
     player.moveX = input.move[0] / 127;
     player.moveY = input.move[1] / 127;
     player.aim = (input.aim / 65535) * TWO_PI;
@@ -2662,6 +2879,7 @@ export default defineSim({
 
   step(state: FortmoddState, ctx) {
     state.frame = ctx.frame;
+    updateCareerProgressAuthoritative(state, ctx);
     // Strip legacy city gates/traffic lights from rooms that were created before this release.
     state.cityDevices = (state.cityDevices ?? []).filter((device) => device.kind === 'lift');
     syncBots(state, ctx);

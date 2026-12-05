@@ -88,7 +88,7 @@ This is still a playable foundation rather than a full Fortnite feature set: it 
 - **Loot rarity:** common, uncommon, rare, epic and legendary drops use distinct colors and glows; chest and event rewards roll a rarity grade.
 - **Dynamic weather:** rain fronts and fog banks now join sandstorms and snowfall, with animated area effects and small movement changes inside each active weather area.
 - **NPCs:** guards, scouts and merchants wander near settlements, react differently to nearby players and the storm, and can offer healing for coins. Defeated NPCs drop supplies.
-- **Persistent career progression:** local browser profile tracks wins, matches, total kills, total damage, best kills/damage, POI visits, loot finds and time spent driving. Challenges unlock titles such as Trailblazer, Scavenger, Driver, Champion and Veteran. This profile and its cosmetic title badge are stored in the current browser, not synced between devices or shown to other clients yet.
+- **Persistent career progression:** the modd.io cloud save stores wins, matches, total kills, total damage, best kills/damage, POI visits, loot finds, time spent driving and title unlocks. The authoritative simulation tracks these values and loads/saves them by player account.
 - **Advanced destruction:** direct hits can break individual exterior or interior building wall segments so gaps are opened; buildings still have overall structural integrity. Destroyed trees leave a temporary fallen trunk, while other destruction keeps distinct debris and loot.
 - **F3 diagnostics:** shows FPS, ping, simulation rate, render time, visible/total entity counts and renderer correction counts/distances. This helps collect evidence for multiplayer jitter without changing `predict: 'world'`.
 
@@ -313,3 +313,15 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Rapier physics and the existing PixiJS rendering pipeline are retained.
 
 Validation note: this patch is checked locally for source structure, JSON validity, TypeScript diagnostics where available, and ZIP integrity; it has not been run in a live modd.io room here.
+
+
+## v36 — SDK Cloud Saves & Room Integration
+
+- Career progress is now stored through the modd.io platform save API instead of relying only on browser local storage.
+- Career stats are tracked in the deterministic simulation and include wins, matches, kills, damage, best round stats, POI visits, loot finds, vehicle time and title unlocks.
+- Server hooks read a player's save on join and persist approved save effects.
+- Disconnect/reconnect hooks neutralize held controls and preserve/recover the player's state more safely.
+- Server picker highlights the nearest region and displays room version labels using official room-list data.
+- Added `npm run test:engines` for cross-engine determinism validation.
+
+See `V36-VALIDATION.md` for checks and limitations.
