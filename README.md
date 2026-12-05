@@ -1,6 +1,17 @@
-# Fortmodd v43 — Battle Royale Feature Expansion
+# Fortmodd v44 — Blue Storm Overlay and Mouse-Guided Parachute
 
 **This is the current build.** It retains PixiJS 8, `@pixi/sound` 6.0.3, Rapier 2D, the v41 plane-passenger visual correction, v42 vehicle-contact damage safeguards, and the higher render resolution. No Solo/Duo/Squad mode selector was added.
+
+
+## v44 — Storm overlay and parachute improvements
+
+- **Restored the translucent blue storm outside the safe circle.** The PixiJS Canvas-style renderer does not fully implement Canvas `evenodd` fill semantics, which caused the previous compound rectangle/circle path to lose the outside tint. The zone is now drawn as radial polygons clipped to the world rectangle, so the interior safe circle remains clear while the exterior map gets a transparent blue overlay. The effect is skipped while the circle contains the full map to avoid needless draw work.
+- **Mouse-guided parachute steering.** During descent, human players glide toward the world position under the cursor. WASD remains a fallback if the cursor is very close to the character; bots keep their AI steering.
+- **Faster glide and longer control window.** Parachute control speed increases from 3.8 to 5.8 world units per simulation tick, and the steering duration increases from 70 frames (3.5 seconds) to 180 frames (9 seconds). Movement stays inside the island's safe land margin. HUD instructions now explain mouse steering.
+- Preserves v43 gameplay features, PixiJS 8, `@pixi/sound` 6.0.3, Rapier 2D, the airplane passenger interpolation fix, the vehicle-contact damage guard, higher render resolution and `predict: 'world'`.
+- **Validation limits:** source-level TypeScript checks with temporary declarations for unavailable SDK/render packages, JSON parsing, targeted source assertions, and ZIP integrity are checked locally. A real browser visual test and live modd.io parachute/multiplayer tests have not been run here.
+
+---
 
 ## v43 — The seven requested feature upgrades
 

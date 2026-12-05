@@ -33,6 +33,7 @@ const MAX_BUILD_DISTANCE = 120; // short building reach: 71% less than the previ
 const TWO_PI = Math.PI * 2;
 const VICTORY_FRAMES = 200; // 10-second winner HUD and countdown before the next round
 const STORM_START_FRAME = 600; // 30 seconds into each round
+const PARACHUTE_DURATION_FRAMES = 180; // 9 seconds of steerable landing time
 const ROUND_DURATION_FRAMES = 7200; // after 6 minutes, overtime storm damage forces a final survivor
 const MATCH_COUNTDOWN_FRAMES = 200; // 10-second countdown before the first match
 const PLAYER_COLOR_COUNT = 32;
@@ -1097,7 +1098,7 @@ function updatePlane(state: FortmoddState): void {
 function beginParachuteDrop(state: FortmoddState, player: Player): void {
   player.inPlane = false;
   player.parachuting = true;
-  player.parachuteFrames = 70;
+  player.parachuteFrames = PARACHUTE_DURATION_FRAMES;
   player.x = clamp(state.plane.x + player.flightOffsetX, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R);
   player.y = clamp(state.plane.y + player.flightOffsetY, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R);
   player.fire = false;
@@ -3224,12 +3225,23 @@ export default defineSim({
       }
 
       if (player.parachuting) {
-        const moveLength = Math.sqrt(player.moveX * player.moveX + player.moveY * player.moveY);
+        // Human players steer toward the current mouse world-position; bots keep their
+        // existing movement AI as they have no mouse. WASD remains a fallback if the
+        // player's cursor is almost centered on their character.
+        let steerX = player.isBot ? player.moveX : player.cursorX - player.x;
+        let steerY = player.isBot ? player.moveY : player.cursorY - player.y;
+        let moveLength = Math.hypot(steerX, steerY);
+        if (!player.isBot && moveLength < 14) {
+          steerX = player.moveX;
+          steerY = player.moveY;
+          moveLength = Math.hypot(steerX, steerY);
+        }
         if (moveLength > 0.01) {
-          const dx = (player.moveX / Math.max(1, moveLength)) * 3.8;
-          const dy = (player.moveY / Math.max(1, moveLength)) * 3.8;
-          player.x = clamp(player.x + dx, PLAYER_R + 8, WORLD_W - PLAYER_R - 8);
-          player.y = clamp(player.y + dy, PLAYER_R + 8, WORLD_H - PLAYER_R - 8);
+          const glideSpeed = 5.8;
+          const dx = (steerX / moveLength) * glideSpeed;
+          const dy = (steerY / moveLength) * glideSpeed;
+          player.x = clamp(player.x + dx, LAND_MARGIN + PLAYER_R, WORLD_W - LAND_MARGIN - PLAYER_R);
+          player.y = clamp(player.y + dy, LAND_MARGIN + PLAYER_R, WORLD_H - LAND_MARGIN - PLAYER_R);
         }
         player.parachuteFrames -= 1;
         if (player.parachuteFrames <= 0) {

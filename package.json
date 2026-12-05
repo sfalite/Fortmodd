@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.43.0",
+  "version": "0.44.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd v43: staged storm, healing inventory, pings, vehicle repair/refuel, rarity weapons, expanded destruction rewards and match stats.",
+  "description": "Fortmodd v44: restored translucent blue storm exterior zone and faster mouse-guided parachute with longer steering time.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
