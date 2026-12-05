@@ -1,8 +1,15 @@
-# Fortmodd v29 — PixiJS Full Renderer
+# Fortmodd v30 — PixiJS CSP + Quick Play Fix
 
-**Build v0.29 — full-scene PixiJS 8 renderer layered over the existing deterministic Rapier 2D game, preserving the modd.io SDK multiplayer simulation.**
+**Build v0.30 — fixes strict-CSP PixiJS startup and Quick Play recovery while preserving the full-scene PixiJS 8 renderer and deterministic Rapier 2D game.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
+
+## v30 startup hotfix
+
+- Imports `pixi.js/unsafe-eval` before initializing PixiJS. This is the official PixiJS 8 compatibility subpath and applies the renderer/shader/uniform polyfills for environments that block `new Function`/eval.
+- Fixes the menu recovery path: if no client game worker exists, Quick Play and room join actions use the initial join flow even when `atMenu()` did not finish earlier. This prevents Quick Play from silently doing nothing after a boot failure.
+- The server list refresh remains independent, so it can display rooms while the renderer initializes or a startup error is being diagnosed.
+- Validation caveat: source-level TypeScript checks with temporary SDK declarations and package/ZIP integrity checks were performed; an official modd.io bundle and live multiplayer join still need to be tested in the platform.
 
 ## Features in this build
 
@@ -252,3 +259,10 @@ This release includes additional virtual weapon classes, projectile blast effect
 - **Loot convoy:** a moving supply truck with visual escorts crosses the island and drops small loot groups along its route.
 - **Localized weather:** a sandstorm appears in a desert biome or a snow squall in a snowy biome. These events animate on the map and temporarily slow movement inside the affected area without dealing damage.
 - Events are scheduled from the deterministic game simulation, appear on the minimap and display an event/timer HUD.
+
+
+## v30 startup compatibility hotfix
+
+- Imports the official `pixi.js/unsafe-eval` compatibility module before initializing PixiJS 8. This replaces the APIs that would otherwise require `new Function` with compatible polyfills for restrictive browser environments.
+- Fixes Quick Play recovery when the server menu is visible but the first boot failed before `atMenu()` completed. When there is no active client game worker, Quick Play now follows the initial join + `playInWorker` path instead of becoming a no-op.
+- No GitHub changes are made by this ZIP update.

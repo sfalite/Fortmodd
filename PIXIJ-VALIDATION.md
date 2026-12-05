@@ -24,3 +24,15 @@
 - `lineDashOffset` and source-rectangle cropping for `drawImage` are not implemented (the current game does not use source cropping on the primary canvas).
 - The static minimap base is still rasterized in an off-screen Canvas 2D canvas and then drawn into the PixiJS scene as a texture; live minimap markers are PixiJS objects.
 - The HTML server menu and brand overlay intentionally remain normal DOM UI. The complete game viewport scene itself is rendered by PixiJS.
+
+
+## v30 hotfix notes
+
+- Added `import 'pixi.js/unsafe-eval'` before all runtime PixiJS imports. PixiJS 8.23.0 officially exports `./unsafe-eval` and its module applies renderer/shader/uniform polyfills specifically for environments that block `new Function`/eval. Source checked against the published PixiJS 8.23.0 package metadata.
+- Quick Play treats `!currentGame` as an initial join even when `initialMenu` was not set, covering the stale visible menu after an earlier boot rejection.
+- Full browser execution in modd.io has not been performed from this environment; confirm with a real room join after importing.
+
+
+## v30 CSP startup fix
+
+The PixiJS 8.23.0 compatibility module `pixi.js/unsafe-eval` is imported before `pixi.js` renderer symbols. The published module was checked and it overrides unsafe-eval checks plus installs shader, uniform, UBO, and particle update polyfills. Quick Play now takes the initial room-join path whenever `currentGame` is absent, including after an earlier startup failure. The real modd.io bundler and live join have not been run here.
