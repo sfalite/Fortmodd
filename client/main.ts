@@ -61,6 +61,10 @@ const keys = controls(canvas, {
     { key: '1', label: 'Slot 1' },
     { key: '2', label: 'Slot 2' },
     { key: '3', label: 'Slot 3' },
+    { key: 'c', label: 'Ping map location' },
+    { key: 'h', label: 'Use medkit or bandage' },
+    { key: 'v', label: 'Repair nearby vehicle' },
+    { key: 'f', label: 'Refuel nearby vehicle' },
   ],
 });
 
@@ -88,6 +92,10 @@ let pendingDropFrames = 0;
 let pendingPickupFrames = 0;
 let pendingDropReleaseFrames = 0;
 let pendingPickupReleaseFrames = 0;
+let pendingHealFrames = 0;
+let pendingPingFrames = 0;
+let pendingRepairFrames = 0;
+let pendingRefuelFrames = 0;
 const INPUT_LATCH_FRAMES = 15; // about 250 ms at 60 Hz; spans several 20 Hz simulation ticks
 
 function queueSlotSelection(slot: number): void {
@@ -112,6 +120,10 @@ window.addEventListener('keydown', (event: KeyboardEvent) => {
     event.preventDefault();
   }
   if (!event.repeat && event.key.toLowerCase() === 'r') pendingReloadFrames = INPUT_LATCH_FRAMES;
+  if (!event.repeat && event.key.toLowerCase() === 'h') { pendingHealFrames = INPUT_LATCH_FRAMES; event.preventDefault(); }
+  if (!event.repeat && event.key.toLowerCase() === 'c') { pendingPingFrames = INPUT_LATCH_FRAMES; event.preventDefault(); }
+  if (!event.repeat && event.key.toLowerCase() === 'v') { pendingRepairFrames = INPUT_LATCH_FRAMES; event.preventDefault(); }
+  if (!event.repeat && event.key.toLowerCase() === 'f') { pendingRefuelFrames = INPUT_LATCH_FRAMES; event.preventDefault(); }
   if (!event.repeat && event.key.toLowerCase() === 'g') {
     if (pendingDropFrames > 0) pendingDropReleaseFrames = 1;
     pendingDropFrames = INPUT_LATCH_FRAMES;
@@ -131,7 +143,7 @@ window.addEventListener('keyup', (event: KeyboardEvent) => {
   if (event.key.toLowerCase() === 'e') pickupKeyHeld = false;
   if (event.code === 'Space') jumpHeld = false;
 });
-window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; buildModeActive = false; pendingSlotSelection = 0; pendingSlotFrames = 0; pendingJumpFrames = 0; pendingBuildConfirmFrames = 0; pendingBuildConfirmReleaseFrames = 0; pendingBuildCursor = null; pendingReloadFrames = 0; pendingDropFrames = 0; pendingPickupFrames = 0; pendingDropReleaseFrames = 0; pendingPickupReleaseFrames = 0; });
+window.addEventListener('blur', () => { pickupKeyHeld = false; jumpHeld = false; buildModeActive = false; pendingSlotSelection = 0; pendingSlotFrames = 0; pendingJumpFrames = 0; pendingBuildConfirmFrames = 0; pendingBuildConfirmReleaseFrames = 0; pendingBuildCursor = null; pendingReloadFrames = 0; pendingDropFrames = 0; pendingPickupFrames = 0; pendingDropReleaseFrames = 0; pendingPickupReleaseFrames = 0; pendingHealFrames = 0; pendingPingFrames = 0; pendingRepairFrames = 0; pendingRefuelFrames = 0; });
 
 // Inventory cards are clickable. Capture the pointer before the canvas aim/fire handler
 // so clicking a card cannot also fire or move the player.
@@ -207,6 +219,10 @@ function getInput() {
   if (pendingPickupFrames > 0) pendingPickupFrames -= 1;
   const dropPulse = pendingDropFrames > 0;
   if (pendingDropFrames > 0) pendingDropFrames -= 1;
+  const healPulse = pendingHealFrames > 0; if (pendingHealFrames > 0) pendingHealFrames -= 1;
+  const pingPulse = pendingPingFrames > 0; if (pendingPingFrames > 0) pendingPingFrames -= 1;
+  const repairPulse = pendingRepairFrames > 0; if (pendingRepairFrames > 0) pendingRepairFrames -= 1;
+  const refuelPulse = pendingRefuelFrames > 0; if (pendingRefuelFrames > 0) pendingRefuelFrames -= 1;
   const forcePickupRelease = pendingPickupReleaseFrames > 0;
   if (pendingPickupReleaseFrames > 0) pendingPickupReleaseFrames -= 1;
   const forceDropRelease = pendingDropReleaseFrames > 0;
@@ -234,16 +250,22 @@ function getInput() {
       slot2: latchedSlot ? latchedSlot === 2 : keys.pressed('2'),
       slot3: latchedSlot ? latchedSlot === 3 : keys.pressed('3'),
       jump: jumpHeld || jumpPulse,
+      useHeal: keys.pressed('h') || healPulse,
+      ping: keys.pressed('c') || pingPulse,
+      repair: keys.pressed('v') || repairPulse,
+      refuel: keys.pressed('f') || refuelPulse,
     },
   };
 }
 
-type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol' | 'carbine' | 'dmr' | 'minigun' | 'launcher' | 'grenade' | 'energy_blaster'; ammo: number; reserve: number };
+type WeaponStack = { type: 'pistol' | 'rifle' | 'shotgun' | 'smg' | 'sniper' | 'burst' | 'heavy_pistol' | 'carbine' | 'dmr' | 'minigun' | 'launcher' | 'grenade' | 'energy_blaster'; ammo: number; reserve: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' };
 type Player = {
   id: string; name: string; isBot?: boolean; x: number; y: number; aim: number; health: number; shield: number; vehicleId?: string | null;
   deadFrames: number; eliminated?: boolean; kills: number; deaths: number; damageDealt: number; wins: number; colorIndex: number; wood: number; coins: number; weapons: (WeaponStack | null)[]; activeSlot: number;
   reloadFrames: number; reloading: boolean; inPlane: boolean; parachuting: boolean; parachuteFrames: number; flightOffsetX?: number; flightOffsetY?: number;
   speedBoostFrames: number; stormGuardFrames: number; magnetFrames: number;
+  bandages?: number; medkits?: number; repairKits?: number; fuelCans?: number; healingFrames?: number; healingKind?: 'medkit' | 'bandage' | null;
+  roundSurvivalFrames?: number; roundLootCollected?: number; roundDamageTaken?: number;
   careerProfile?: CareerProfile; careerLoaded?: boolean; disconnected?: boolean;
   lastAttackerId?: string | null; lastDamageX?: number; lastDamageY?: number; lastDamageCritical?: boolean;
 };
@@ -259,6 +281,7 @@ type CityDevice = { id: string; kind: 'lift'; x: number; y: number; w: number; h
 type PhysicsDiagnostics = { bodyCount: number; dynamicBodies: number; staticBodies: number; activeActors: number; vehicles: number; npcs: number; physicsProps: number; physicalDebris: number; updatedFrame: number };
 type FallenTree = { id: string; x: number; y: number; angle: number; length: number; radius: number; life: number; maxLife: number };
 type Loot = { id: string; x: number; y: number; type: string; amount: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary'; ammo?: number; reserve?: number };
+type WorldPing = { id: string; ownerId: string; x: number; y: number; createdFrame: number; expiresFrame: number };
 type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' | 'elite' };
 type DynamicEvent = { id: string; kind: 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type PointOfInterest = { id: string; name: string; kind: 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield'; x: number; y: number; radius: number };
@@ -267,7 +290,7 @@ type NPC = { id: string; name: string; kind: 'guard' | 'scout' | 'merchant'; x: 
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number; critical?: boolean };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type GameState = {
-  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; debris?: Debris[]; physicsProps?: PhysicsProp[]; cityDevices?: CityDevice[]; physicsDiagnostics?: PhysicsDiagnostics; fallenTrees?: FallenTree[]; pois?: PointOfInterest[]; vehicles?: Vehicle[]; npcs?: NPC[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
+  players: Record<string, Player>; obstacles: Obstacle[]; biomes: BiomeRegion[]; roads: RoadSegment[]; walls: Wall[]; loot: Loot[]; chests: Chest[]; bullets: Bullet[]; explosions: Explosion[]; pings?: WorldPing[]; debris?: Debris[]; physicsProps?: PhysicsProp[]; cityDevices?: CityDevice[]; physicsDiagnostics?: PhysicsDiagnostics; fallenTrees?: FallenTree[]; pois?: PointOfInterest[]; vehicles?: Vehicle[]; npcs?: NPC[]; dynamicEvent?: DynamicEvent | null; nextDynamicEventFrame?: number;
   storm: { x: number; y: number; radius: number }; plane: { active: boolean; x: number; y: number; angle: number; frame: number };
   frame: number; roundFrame: number; round: number;
   phase: 'waiting' | 'countdown' | 'playing' | 'victory' | 'intermission'; phaseFrame: number; winnerId?: string | null;
@@ -777,8 +800,8 @@ const lastMuzzleFlashAt = new Map<string, number>();
 let muzzleTrackingInitialized = false;
 
 const weaponNames: Record<string, string> = { pistol: 'Pistol', rifle: 'Assault Rifle', shotgun: 'Shotgun', smg: 'SMG', sniper: 'Sniper Rifle', burst: 'Burst Rifle', heavy_pistol: 'Heavy Pistol', carbine: 'Carbine', dmr: 'Marksman Rifle', minigun: 'Minigun', launcher: 'Grenade Launcher', grenade: 'Grenade', energy_blaster: 'Energy Blaster' };
-const lootColors: Record<string, string> = { pistol: '#f3c969', rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', carbine: '#d8c85b', dmr: '#b89cf6', minigun: '#f78b67', launcher: '#ed765a', grenade: '#88dd84', energy_blaster: '#5ce7e7', shield: '#4cc6ff', big_shield: '#4c8eff', medkit: '#ff6868', health_pack: '#f68d9d', wood: '#b9844e', ammo: '#e9df9a', ammo_box: '#fff0a0', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
-const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', carbine: 'CARBINE', dmr: 'MARKSMAN RIFLE', minigun: 'MINIGUN', launcher: 'GRENADE LAUNCHER', grenade: 'GRENADE', energy_blaster: 'ENERGY BLASTER', shield: 'SHIELD', big_shield: 'BIG SHIELD', medkit: 'MEDKIT', health_pack: 'HEALTH PACK', wood: 'WOOD', ammo: 'AMMO', ammo_box: 'AMMO BOX', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
+const lootColors: Record<string, string> = { pistol: '#f3c969', rifle: '#e7c94b', shotgun: '#ef9448', smg: '#60d394', sniper: '#a78bfa', burst: '#f472b6', heavy_pistol: '#f3c969', carbine: '#d8c85b', dmr: '#b89cf6', minigun: '#f78b67', launcher: '#ed765a', grenade: '#88dd84', energy_blaster: '#5ce7e7', shield: '#4cc6ff', big_shield: '#4c8eff', medkit: '#ff6868', health_pack: '#f68d9d', bandage: '#ffe0c4', repair_kit: '#d0a27d', fuel_can: '#ffc96c', wood: '#b9844e', ammo: '#e9df9a', ammo_box: '#fff0a0', speed_boost: '#ff8bd1', storm_guard: '#92d8ff', coin: '#ffd34f', magnet: '#c5b5ff' };
+const lootLabels: Record<string, string> = { pistol: 'PISTOL', rifle: 'RIFLE', shotgun: 'SHOTGUN', smg: 'SMG', sniper: 'SNIPER RIFLE', burst: 'BURST RIFLE', heavy_pistol: 'HEAVY PISTOL', carbine: 'CARBINE', dmr: 'MARKSMAN RIFLE', minigun: 'MINIGUN', launcher: 'GRENADE LAUNCHER', grenade: 'GRENADE', energy_blaster: 'ENERGY BLASTER', shield: 'SHIELD', big_shield: 'BIG SHIELD', medkit: 'MEDKIT', health_pack: 'HEALTH PACK', bandage: 'BANDAGE', repair_kit: 'REPAIR KIT', fuel_can: 'FUEL CAN', wood: 'WOOD', ammo: 'AMMO', ammo_box: 'AMMO BOX', speed_boost: 'SPEED BOOST', storm_guard: 'STORM GUARD', coin: 'COINS', magnet: 'LOOT MAGNET' };
 const rarityColors: Record<string, string> = { common: '#d4dfd1', uncommon: '#69d38e', rare: '#57b7ff', epic: '#c084fc', legendary: '#ffcf4a' };
 const poiColors: Record<string, string> = { market: '#f3d15a', snow_town: '#c7ebff', forest_village: '#93e19b', desert_outpost: '#e9ba70', harbor: '#74d5ec', quarry: '#bbc2c8', research_site: '#c7a1ff', airfield: '#fff0a6' };
 
@@ -1909,7 +1932,7 @@ function drawLoot(c: CanvasRenderingContext2D, item: Loot, frame: number): void 
   c.fillStyle = color; c.beginPath(); c.arc(item.x, item.y + pulse, 10, 0, Math.PI * 2); c.fill();
   c.strokeStyle = rarityColor; c.lineWidth = rarity === 'legendary' ? 3 : 2; c.stroke();
   c.fillStyle = '#29351e'; c.font = 'bold 8px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  const glyph = item.type === 'medkit' || item.type === 'health_pack' ? '+' : item.type === 'shield' || item.type === 'big_shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' || item.type === 'ammo_box' ? 'A' : item.type === 'speed_boost' ? '⚡' : item.type === 'storm_guard' ? 'G' : item.type === 'coin' ? '$' : item.type === 'magnet' ? 'M' : item.type === 'sniper' ? 'N' : item.type === 'heavy_pistol' ? 'H' : item.type === 'burst' ? 'B' : item.type === 'smg' ? 'M' : '✦';
+  const glyph = item.type === 'medkit' || item.type === 'health_pack' || item.type === 'bandage' ? '+' : item.type === 'repair_kit' ? 'R' : item.type === 'fuel_can' ? 'F' : item.type === 'shield' || item.type === 'big_shield' ? 'S' : item.type === 'wood' ? 'W' : item.type === 'ammo' || item.type === 'ammo_box' ? 'A' : item.type === 'speed_boost' ? '⚡' : item.type === 'storm_guard' ? 'G' : item.type === 'coin' ? '$' : item.type === 'magnet' ? 'M' : item.type === 'sniper' ? 'N' : item.type === 'heavy_pistol' ? 'H' : item.type === 'burst' ? 'B' : item.type === 'smg' ? 'M' : '✦';
   c.fillText(glyph, item.x, item.y + pulse + .5);
   if (rarity === 'epic' || rarity === 'legendary') { c.fillStyle = rarityColor; c.font = '900 7px system-ui'; c.fillText(rarity === 'legendary' ? '★' : '◆', item.x + 11, item.y - 10 + pulse); }
 }
@@ -2188,6 +2211,19 @@ function drawPlane(c: CanvasRenderingContext2D, plane: GameState['plane']): void
   c.restore();
 }
 
+function drawWorldPings(c: CanvasRenderingContext2D, state: GameState, localId: string): void {
+  for (const ping of state.pings ?? []) {
+    if (ping.ownerId !== localId || ping.expiresFrame <= state.frame) continue;
+    const life = Math.max(0, Math.min(1, (ping.expiresFrame - state.frame) / 220));
+    const pulse = (Math.sin((state.frame - ping.createdFrame) * .18) + 1) * 0.5;
+    c.save(); c.globalAlpha = Math.min(1, life + .12);
+    c.strokeStyle = '#ffe16a'; c.lineWidth = 2.5; c.beginPath(); c.arc(ping.x, ping.y, 12 + pulse * 10, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = 'rgba(10,22,14,.9)'; roundRect(c, ping.x - 34, ping.y - 38, 68, 17, 5); c.fill();
+    c.fillStyle = '#ffed9a'; c.font = '900 9px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('YOUR PING', ping.x, ping.y - 29);
+    c.restore();
+  }
+}
+
 function drawStorm(c: CanvasRenderingContext2D, storm: GameState['storm']): void {
   c.save();
   c.fillStyle = 'rgba(60, 106, 255, .19)';
@@ -2223,7 +2259,7 @@ function drawPOIMarkers(c: CanvasRenderingContext2D, state: GameState, view: Wor
   }
 }
 
-function drawVehicle(c: CanvasRenderingContext2D, vehicle: Vehicle): void {
+function drawVehicle(c: CanvasRenderingContext2D, vehicle: Vehicle, frame = 0): void {
   const color = vehicle.kind === 'boat' ? '#5a9eac' : vehicle.kind === 'bus' ? '#d4b55b' : vehicle.kind === 'truck' ? '#658a6d' : '#8a9da2';
   const length = vehicle.kind === 'bus' ? 66 : vehicle.kind === 'truck' ? 56 : vehicle.kind === 'boat' ? 56 : 44;
   const width = vehicle.kind === 'bus' ? 30 : vehicle.kind === 'truck' ? 27 : vehicle.kind === 'boat' ? 25 : 23;
@@ -2244,6 +2280,18 @@ function drawVehicle(c: CanvasRenderingContext2D, vehicle: Vehicle): void {
   if (vehicle.passengers.length) { c.fillStyle = '#bce8a6'; c.beginPath(); c.arc(-length * .28, 0, 4, 0, Math.PI*2); c.fill(); }
   c.strokeStyle = 'rgba(10,20,14,.85)'; c.lineWidth = 2; roundRect(c, -length/2, -width/2, length, width, 5); c.stroke();
   c.restore();
+  if (vehicle.hp < vehicle.maxHp * .48) {
+    const smoke = 1 - Math.max(0, vehicle.hp) / Math.max(1, vehicle.maxHp);
+    c.save(); c.globalAlpha = Math.min(.7, .24 + smoke * .5);
+    for (let puff = 0; puff < 3; puff += 1) {
+      const wobble = Math.sin(frame * .075 + puff * 2.1) * 5;
+      const rise = (frame * .17 + puff * 13) % 22;
+      c.fillStyle = vehicle.hp < vehicle.maxHp * .2 ? '#b8a59b' : '#b8c2b5';
+      c.beginPath(); c.arc(vehicle.x - 4 + wobble + puff * 3, vehicle.y - 13 - rise, 3 + rise * .13, 0, Math.PI * 2); c.fill();
+    }
+    if (vehicle.hp < vehicle.maxHp * .2) { c.fillStyle = '#ff9e4d'; c.beginPath(); c.moveTo(vehicle.x + 5, vehicle.y - 3); c.lineTo(vehicle.x + 10, vehicle.y - 14 - (frame % 4)); c.lineTo(vehicle.x + 13, vehicle.y - 4); c.closePath(); c.fill(); }
+    c.restore();
+  }
   if (vehicle.hp < vehicle.maxHp * .8) {
     const bw = length; const bx = vehicle.x - bw/2; const by = vehicle.y + width/2 + 8;
     c.fillStyle = 'rgba(10,20,14,.8)'; c.fillRect(bx, by, bw, 4);
@@ -2676,6 +2724,13 @@ function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: str
     c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(ex, ey, 2.2, 0, Math.PI * 2); c.fill();
   }
 
+  for (const ping of state.pings ?? []) {
+    if (ping.ownerId !== localId || ping.expiresFrame <= state.frame) continue;
+    const px = x + ping.x / WORLD_W * mw; const py = y + ping.y / WORLD_H * mh;
+    c.strokeStyle = '#ffe16a'; c.lineWidth = 1.4; c.beginPath(); c.arc(px, py, 3 + (Math.sin(state.frame * .18) + 1) * 1.4, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = '#ffe16a'; c.fillRect(px - 1, py - 1, 2, 2);
+  }
+
   c.strokeStyle = 'rgba(245,247,225,.72)'; c.lineWidth = 1.5; c.strokeRect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H);
   c.strokeStyle = 'rgba(112,190,255,.95)'; c.lineWidth = 1.4;
   c.beginPath(); c.ellipse(x + state.storm.x / WORLD_W * mw, y + state.storm.y / WORLD_H * mh, state.storm.radius / WORLD_W * mw, state.storm.radius / WORLD_H * mh, 0, 0, Math.PI * 2); c.stroke();
@@ -2751,17 +2806,26 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
     const x = startX + i * (slotW + gap);
     const selected = player.activeSlot === i;
     c.fillStyle = selected ? 'rgba(245,201,67,.92)' : 'rgba(15,31,22,.78)'; roundRect(c, x, slotY, slotW, 54, 7); c.fill();
-    c.strokeStyle = selected ? '#fff5be' : 'rgba(255,255,255,.25)'; c.lineWidth = selected ? 2 : 1; c.stroke();
+    const slotRarity = slots[i]?.rarity ?? 'common';
+    c.strokeStyle = selected ? '#fff5be' : (rarityColors[slotRarity] ?? 'rgba(255,255,255,.25)'); c.lineWidth = selected ? 2 : (slotRarity === 'legendary' ? 2.5 : 1); c.stroke();
     c.fillStyle = selected ? '#27331e' : '#d9e5d0'; c.font = 'bold 9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText(String(i + 1), x + 7, slotY + 6);
     const weapon = slots[i];
     c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillStyle = selected ? '#29351e' : '#fff'; c.font = 'bold 10px system-ui'; c.fillText(weapon ? (weaponNames[weapon.type] ?? weapon.type) : 'EMPTY', x + slotW / 2, slotY + 24);
+    c.fillStyle = selected ? '#29351e' : (weapon ? (rarityColors[weapon.rarity ?? 'common'] ?? '#fff') : '#fff'); c.font = 'bold 10px system-ui'; c.fillText(weapon ? `${weaponNames[weapon.type] ?? weapon.type}${weapon.rarity && weapon.rarity !== 'common' ? ` · ${weapon.rarity.toUpperCase()}` : ''}` : 'EMPTY', x + slotW / 2, slotY + 24, slotW - 8);
     if (weapon) { c.font = '9px system-ui'; c.fillText(`${weapon.ammo} / ${weapon.reserve}`, x + slotW / 2, slotY + 41); }
   }
-  c.fillStyle = 'rgba(15,31,22,.8)'; roundRect(c, width - 198, height - 82, 178, 46, 7); c.fill();
-  c.fillStyle = '#d9e5d0'; c.font = 'bold 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(`WOOD  ${player.wood}`, width - 186, height - 62);
-  c.fillStyle = '#bde3a7'; c.fillRect(width - 112, height - 67, 76, 9);
-  c.fillStyle = '#85532f'; c.fillRect(width - 109, height - 65, 17, 5); c.fillRect(width - 88, height - 65, 17, 5); c.fillRect(width - 67, height - 65, 17, 5);
+  c.fillStyle = 'rgba(15,31,22,.84)'; roundRect(c, width - 218, height - 117, 198, 81, 7); c.fill();
+  c.fillStyle = '#d9e5d0'; c.font = 'bold 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(`WOOD  ${player.wood}`, width - 206, height - 98);
+  c.fillStyle = '#bde3a7'; c.fillRect(width - 132, height - 103, 88, 9);
+  c.fillStyle = '#85532f'; c.fillRect(width - 129, height - 101, 20, 5); c.fillRect(width - 104, height - 101, 20, 5); c.fillRect(width - 79, height - 101, 20, 5);
+  c.fillStyle = '#fff0c4'; c.font = 'bold 8px system-ui'; c.fillText(`H MEDKIT ${player.medkits ?? 0}  •  BANDAGE ${player.bandages ?? 0}`, width - 206, height - 82, 190);
+  c.fillStyle = '#f3d49c'; c.fillText(`V REPAIR ${player.repairKits ?? 0}  •  F FUEL ${player.fuelCans ?? 0}`, width - 206, height - 66, 190);
+  if ((player.healingFrames ?? 0) > 0) {
+    const max = player.healingKind === 'medkit' ? 50 : 25;
+    c.fillStyle = 'rgba(12,25,18,.9)'; roundRect(c, left, top + 148, 192, 26, 6); c.fill();
+    c.fillStyle = '#9ee8af'; roundRect(c, left + 7, top + 155, 178 * (1 - (player.healingFrames ?? 0) / max), 5, 2); c.fill();
+    c.fillStyle = '#f0f6e9'; c.font = 'bold 8px system-ui'; c.fillText(`USING ${player.healingKind?.toUpperCase()}…`, left + 7, top + 169);
+  }
   if (player.vehicleId) {
     const vehicle = (state.vehicles ?? []).find((v) => v.id === player.vehicleId);
     if (vehicle) {
@@ -2781,10 +2845,17 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
   if (buffs.length) { c.fillStyle = 'rgba(15,31,22,.78)'; roundRect(c, left, top + 110, 190, 20 + 15 * buffs.length, 6); c.fill(); c.font = 'bold 9px system-ui'; c.fillStyle = '#fff0a6'; c.textAlign = 'left'; buffs.forEach((buff, i) => c.fillText(buff, left + 8, top + 124 + i * 14)); }
 
   const aliveCount = Object.values(state.players).filter((p) => !p.eliminated && p.deadFrames === 0 && p.health > 0).length;
-  const seconds = Math.max(0, Math.ceil((600 - state.roundFrame) / 20));
-  const stormText = state.roundFrame < 600 ? `STORM IN ${seconds}s` : 'STORM ACTIVE';
+  const stormText = state.roundFrame < 600 ? `STORM IN ${Math.ceil((600 - state.roundFrame) / 20)}s`
+    : state.roundFrame < 1400 ? 'STORM SHRINKING  •  PHASE 1'
+    : state.roundFrame < 1800 ? `ZONE HOLDS  •  NEXT IN ${Math.ceil((1800 - state.roundFrame) / 20)}s`
+    : state.roundFrame < 2800 ? 'STORM SHRINKING  •  PHASE 2'
+    : state.roundFrame < 3100 ? `ZONE HOLDS  •  NEXT IN ${Math.ceil((3100 - state.roundFrame) / 20)}s`
+    : state.roundFrame < 4100 ? 'STORM SHRINKING  •  PHASE 3'
+    : state.roundFrame < 4400 ? `ZONE HOLDS  •  NEXT IN ${Math.ceil((4400 - state.roundFrame) / 20)}s`
+    : state.roundFrame < 5400 ? 'FINAL STORM  •  PHASE 4'
+    : state.roundFrame < 7200 ? 'FINAL ZONE' : 'OVERTIME • MOVE IN';
   c.fillStyle = 'rgba(15,31,22,.82)'; roundRect(c, width / 2 - 76, 17, 152, 31, 7); c.fill();
-  c.fillStyle = state.roundFrame < 600 ? '#f5e9ad' : '#9dd5ff'; c.font = 'bold 11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(stormText, width / 2, 28);
+  c.fillStyle = state.roundFrame < 600 ? '#f5e9ad' : '#9dd5ff'; c.font = 'bold 9px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(stormText, width / 2, 28, 146);
   c.fillStyle = '#f1f4e8'; c.font = '9px system-ui'; c.fillText(`${aliveCount} IN MATCH`, width / 2, 40);
 
   if (!player.eliminated && player.deadFrames > 0) {
@@ -2797,15 +2868,16 @@ function drawHud(c: CanvasRenderingContext2D, state: GameState, player: Player |
 function drawVictoryOverlay(c: CanvasRenderingContext2D, state: GameState, width: number, height: number): void {
   const players = Object.values(state.players ?? {});
   const ranked = players.sort((a, b) =>
+    Number(b.id === state.winnerId) - Number(a.id === state.winnerId) ||
     (b.kills ?? 0) - (a.kills ?? 0) ||
     (b.damageDealt ?? 0) - (a.damageDealt ?? 0) ||
-    (b.wins ?? 0) - (a.wins ?? 0) ||
+    (b.roundSurvivalFrames ?? 0) - (a.roundSurvivalFrames ?? 0) ||
     a.name.localeCompare(b.name)
   );
   const availableRows = Math.max(1, Math.min(6, Math.floor((height - 190) / 23)));
   const rows = ranked.slice(0, availableRows);
   const rowHeight = 23;
-  const cardW = Math.min(650, width - 24);
+  const cardW = Math.min(760, width - 24);
   const cardH = Math.min(height - 16, 158 + rows.length * rowHeight);
   const x = (width - cardW) / 2;
   const y = (height - cardH) / 2;
@@ -2830,16 +2902,20 @@ function drawVictoryOverlay(c: CanvasRenderingContext2D, state: GameState, width
 
   const tableTop = y + 95;
   const playerX = x + 16;
-  const killsX = x + cardW - (narrow ? 122 : 205);
-  const damageX = x + cardW - (narrow ? 72 : 119);
-  const winsX = x + cardW - (narrow ? 26 : 43);
+  const killsX = x + cardW - (narrow ? 145 : 352);
+  const damageX = x + cardW - (narrow ? 104 : 278);
+  const takenX = x + cardW - (narrow ? 70 : 204);
+  const survivalX = x + cardW - (narrow ? 39 : 120);
+  const lootX = x + cardW - (narrow ? 14 : 43);
   c.strokeStyle = 'rgba(255,255,255,.14)'; c.lineWidth = 1;
   c.beginPath(); c.moveTo(x + 12, tableTop - 8); c.lineTo(x + cardW - 12, tableTop - 8); c.stroke();
   c.font = '800 9px system-ui'; c.fillStyle = '#9fbea1'; c.textBaseline = 'middle';
   c.textAlign = 'left'; c.fillText('PLAYER', playerX, tableTop + 2);
   c.textAlign = 'center'; c.fillText(narrow ? 'K' : 'KILLS', killsX, tableTop + 2);
   c.fillText('DMG', damageX, tableTop + 2);
-  c.fillText(narrow ? 'W' : 'WINS', winsX, tableTop + 2);
+  c.fillText(narrow ? 'TK' : 'TAKEN', takenX, tableTop + 2);
+  c.fillText(narrow ? 'T' : 'TIME', survivalX, tableTop + 2);
+  c.fillText(narrow ? 'L' : 'LOOT', lootX, tableTop + 2);
 
   rows.forEach((entry, index) => {
     const rowY = tableTop + 19 + index * rowHeight;
@@ -2854,7 +2930,10 @@ function drawVictoryOverlay(c: CanvasRenderingContext2D, state: GameState, width
     c.textAlign = 'center'; c.fillStyle = '#e8f0e4';
     c.fillText(String(entry.kills ?? 0), killsX, rowY + 2);
     c.fillText(String(Math.round(entry.damageDealt ?? 0)), damageX, rowY + 2);
-    c.fillStyle = '#f5d45e'; c.fillText(String(entry.wins ?? 0), winsX, rowY + 2);
+    c.fillText(String(Math.round(entry.roundDamageTaken ?? 0)), takenX, rowY + 2);
+    const survivedSeconds = Math.floor((entry.roundSurvivalFrames ?? 0) / 20);
+    c.fillText(`${Math.floor(survivedSeconds / 60)}:${String(survivedSeconds % 60).padStart(2, '0')}`, survivalX, rowY + 2);
+    c.fillStyle = '#f5d45e'; c.fillText(String(entry.roundLootCollected ?? 0), lootX, rowY + 2);
   });
   c.restore();
 }
@@ -2901,6 +2980,7 @@ function draw(state: GameState, playerId: string): void {
   ctx!.scale(zoom, zoom);
   drawGround(ctx!, state, camX, camY, width, height, zoom);
   drawPOIMarkers(ctx!, state, viewport, camX, camY);
+  drawWorldPings(ctx!, state, playerId);
   drawStorm(ctx!, state.storm);
   const event = state.dynamicEvent;
   if (event) {
@@ -2921,7 +3001,7 @@ function draw(state: GameState, playerId: string): void {
   drawCityDevices(ctx!, (state.cityDevices ?? []).filter((device) => isWorldPointVisible(viewport, device.x, device.y, 55)));
   for (const prop of state.physicsProps ?? []) if (isWorldPointVisible(viewport, prop.x, prop.y, 34)) drawPhysicsProp(ctx!, prop);
   let drawnVehicles = 0;
-  for (const vehicle of state.vehicles ?? []) if (isWorldPointVisible(viewport, vehicle.x, vehicle.y, 70)) { drawVehicle(ctx!, vehicle); drawnVehicles += 1; }
+  for (const vehicle of state.vehicles ?? []) if (isWorldPointVisible(viewport, vehicle.x, vehicle.y, 70)) { drawVehicle(ctx!, vehicle, state.frame ?? 0); drawnVehicles += 1; }
   let drawnNpcs = 0;
   for (const npc of state.npcs ?? []) if (isWorldPointVisible(viewport, npc.x, npc.y, 42)) { drawNPC(ctx!, npc, state.frame ?? 0); drawnNpcs += 1; }
 
@@ -3016,7 +3096,7 @@ function draw(state: GameState, playerId: string): void {
     if (player && !player.eliminated) {
       ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 230, height - 22, 460, 16, 5); ctx!.fill();
       ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
-      ctx!.fillText('WASD MOVE  •  MOUSE AIM/FIRE  •  E INTERACT  •  G DROP  •  Q BUILD MODE / CLICK PLACE OR RECOVER  •  R RELOAD  •  1–3 SLOTS  •  SPACE JUMP', width / 2, height - 14);
+      ctx!.fillText('WASD MOVE • MOUSE AIM/FIRE • E INTERACT • C PING • H HEAL • V REPAIR • F REFUEL • G DROP • Q BUILD • R RELOAD • 1–3 SLOTS • SPACE JUMP', width / 2, height - 14, Math.max(260, width - 20));
     }
     if (player?.eliminated) {
       const targetName = spectateTarget?.name || 'the arena';
