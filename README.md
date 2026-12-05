@@ -1,6 +1,6 @@
-# Fortmodd v30 — PixiJS CSP + Quick Play Fix
+# Fortmodd v31 — PixiJS Terrain & Biome Rendering Fix
 
-**Build v0.30 — fixes strict-CSP PixiJS startup and Quick Play recovery while preserving the full-scene PixiJS 8 renderer and deterministic Rapier 2D game.**
+**Build v0.31 — fixes the terrain render pass by removing PixiJS-incompatible clipping masks from the ocean/land/biome layer, while preserving the v30 CSP and Quick Play fixes.**
 
 A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an original browser-game implementation inspired by the broad battle-royale format, using simple shapes instead of external copyrighted art.
 
@@ -266,3 +266,13 @@ This release includes additional virtual weapon classes, projectile blast effect
 - Imports the official `pixi.js/unsafe-eval` compatibility module before initializing PixiJS 8. This replaces the APIs that would otherwise require `new Function` with compatible polyfills for restrictive browser environments.
 - Fixes Quick Play recovery when the server menu is visible but the first boot failed before `atMenu()` completed. When there is no active client game worker, Quick Play now follows the initial join + `playInWorker` path instead of becoming a no-op.
 - No GitHub changes are made by this ZIP update.
+
+
+## v31 — PixiJS terrain and biome rendering fix
+
+- Removed the two Canvas clipping operations from the main terrain render pass. The PixiJS compatibility adapter's mask behavior could suppress the land/biome layer in the modd.io renderer.
+- Water waves are drawn before the island and naturally covered by the solid land silhouette, avoiding the even-odd ocean mask entirely.
+- Biomes, terrain variation and roads are now submitted as regular PixiJS scene objects, without a nested land clip. Map generation already constrains biome ellipses and roads to the island interior.
+- Restricted procedural grass tiles to the safe interior bounds (`LAND_MARGIN` through world bounds minus `LAND_MARGIN`) so removing the clip does not paint the tile pattern over the ocean edge.
+- The PixiJS 8 scene renderer, `pixi.js/unsafe-eval` compatibility import, Rapier 2D simulation and Quick Play fix remain unchanged.
+- Validation: the source change is localized to `drawGround`; package metadata and archive integrity are checked. A real modd.io browser render is still required to confirm the actual visual result; it has not been run in this environment.

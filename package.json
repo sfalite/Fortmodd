@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd: 2D multiplayer battle royale using deterministic Rapier 2D physics and a full-scene PixiJS 8 renderer with CSP compatibility through the modd.io SDK.",
+  "description": "Fortmodd: 2D multiplayer battle royale using deterministic Rapier 2D physics and a full-scene PixiJS 8 renderer with terrain/biome clipping compatibility fixes and CSP support through the modd.io SDK.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
