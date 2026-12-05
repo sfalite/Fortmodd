@@ -1,4 +1,11 @@
-# Fortmodd v40 — Combat Feedback, Dynamic Events and Multiplayer Smoothing
+## v41 — Airplane passenger sync and @pixi/sound restored
+
+- Restored `@pixi/sound` 6.0.3 for PixiJS 8 and moved weapon/effect playback plus looping minigun audio back to the Pixi sound backend. Master, weapon, effects, and mute controls still apply through the existing settings UI.
+- Fixed plane passenger rendering: passengers are no longer interpolated independently from the plane. Each passenger follows the same buffered plane position with their fixed seat offset, then switches to the parachute position only when the simulation changes their state. This avoids the visual drift that can make passengers appear to leave and re-enter the plane.
+- Kept all v40 features: combat feedback/kill feed, Elite Cache supply event, saved audio settings, spectator target cycling, and adaptive remote-entity smoothing.
+- Validation: TypeScript syntax/transpile, JSON and dependency-lock consistency, targeted plane-buffer invariants, no Tiled files, and ZIP integrity checked locally. The official modd.io determinism test and live multiplayer flight/audio checks have not been run in this environment.
+
+# Fortmodd v41 — Plane Passenger Sync and Pixi Sound
 
 ## v40 — All five gameplay and stability improvements
 
