@@ -8,6 +8,9 @@ const BUILD_SIZE = 48;
 const WALL_WOOD_COST = 10;
 const WALL_MAX_HP = 150;
 const MAX_BUILD_DISTANCE = 120; // short building reach: 71% less than the previous 420 units
+const CAMERA_ZOOM_DESKTOP = 0.82; // show more of the map around players and bots
+const CAMERA_ZOOM_MOBILE = 0.72;
+function cameraZoomForWidth(width: number): number { return width < 520 ? CAMERA_ZOOM_MOBILE : CAMERA_ZOOM_DESKTOP; }
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const VICTORY_FRAMES = 200; // winner scoreboard remains for ten seconds
 const INTERMISSION_FRAMES = 200; // compatibility for rooms still reporting the older phase
@@ -143,7 +146,7 @@ window.addEventListener('pointerdown', (event: PointerEvent) => {
   if (event.target === canvas && buildModeActive && serverMenu?.hidden && latestGameState?.phase === 'playing' && localPlayer && !localPlayer.eliminated && localPlayer.deadFrames === 0 && !localPlayer.inPlane && !localPlayer.parachuting) {
     if (pendingBuildConfirmFrames > 0) pendingBuildConfirmReleaseFrames = 3;
     pendingBuildConfirmFrames = INPUT_LATCH_FRAMES;
-    const zoom = width < 520 ? 0.85 : 1;
+    const zoom = cameraZoomForWidth(width);
     pendingBuildCursor = { x: localPlayer.x + localVisualOffset.x + (x - width / 2) / zoom, y: localPlayer.y + localVisualOffset.y + (y - height / 2) / zoom };
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -195,7 +198,7 @@ function getInput() {
   const height = canvas!.clientHeight || window.innerHeight;
   const localPlayer = latestGameState?.players?.[currentGame?.player ?? ''];
   const localVisualOffset = localPlayer && latestGameState ? visualOffsetForPlayer(latestGameState, localPlayer, performance.now()) : { x: 0, y: 0 };
-  const zoom = width < 520 ? 0.85 : 1;
+  const zoom = cameraZoomForWidth(width);
   const cursorWorldX = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.x : localPlayer ? localPlayer.x + localVisualOffset.x + (keys.mouse.x - width / 2) / zoom : WORLD_W / 2;
   const cursorWorldY = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.y : localPlayer ? localPlayer.y + localVisualOffset.y + (keys.mouse.y - height / 2) / zoom : WORLD_H / 2;
   if (pendingBuildConfirmFrames === 0) pendingBuildCursor = null;
@@ -683,9 +686,9 @@ const weaponSoundPools: Record<ShotSoundFamily, AudioVoicePool> = {
   pistol: makeAudioPool(weaponAudioUrls.pistol, 3, 0.42),
   rifle: makeAudioPool(weaponAudioUrls.rifle, 5, 0.3),
   shotgun: makeAudioPool(weaponAudioUrls.shotgun, 2, 0.42),
-  minigun: makeAudioPool(weaponAudioUrls.minigun, 4, 0.32),
+  // Dedicated looping voices are created only for active minigun shooters. Avoid preloading four unused duplicate loops.
+  minigun: { voices: [], cursor: 0, baseVolume: 0.32, url: weaponAudioUrls.minigun },
 };
-const lastMinigunSoundAt = new Map<string, number>();
 const reloadSoundPool = makeAudioPool(reloadAudioUrl, 3, 0.5);
 const deathSoundPool = makeAudioPool(deathAudioUrl, 4, 0.58);
 const itemPickupPool = makeAudioPool(new URL('../assets/item_pickup.wav', import.meta.url).href, 4, 0.45);
@@ -718,14 +721,80 @@ function playSpatialSound(pool: AudioVoicePool, sourceX: number, sourceY: number
 
 
 function playWeaponShotSound(family: ShotSoundFamily, ownerId: string, sourceX: number, sourceY: number, listenerX: number, listenerY: number, isLocalSource = false): void {
-  if (family === 'minigun') {
-    const now = performance.now();
-    const previous = lastMinigunSoundAt.get(ownerId) ?? -Infinity;
-    // The supplied minigun sample is a 1.2-second firing loop; throttle repeated bullet ticks.
-    if (now - previous < 850) return;
-    lastMinigunSoundAt.set(ownerId, now);
-  }
+  // The minigun sample is a continuous firing loop, managed separately below so it
+  // starts with the first confirmed shot and stops shortly after the final shot.
+  if (family === 'minigun') return;
   playSpatialSound(weaponSoundPools[family], sourceX, sourceY, listenerX, listenerY, isLocalSource);
+}
+
+type MinigunLoopVoice = { audio: HTMLAudioElement; lastFireAt: number; x: number; y: number; isLocalSource: boolean; lastPlayAttemptAt: number };
+const minigunLoopVoices = new Map<string, MinigunLoopVoice>();
+const MINIGUN_LOOP_RELEASE_MS = 240;
+
+function stopMinigunLoop(ownerId: string): void {
+  const voice = minigunLoopVoices.get(ownerId);
+  if (!voice) return;
+  voice.audio.pause();
+  try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
+  minigunLoopVoices.delete(ownerId);
+}
+
+function updateMinigunLoopSounds(firedOwners: Set<string>, players: Record<string, Player>, listenerX: number, listenerY: number, localId: string): void {
+  const now = performance.now();
+  for (const ownerId of firedOwners) {
+    const player = players[ownerId];
+    const weapon = player?.weapons?.[Math.max(0, Math.min(2, player.activeSlot ?? 0))] ?? null;
+    if (!player || weapon?.type !== 'minigun' || player.eliminated || player.deadFrames > 0 || player.health <= 0 || player.inPlane || player.parachuting) continue;
+    let voice = minigunLoopVoices.get(ownerId);
+    if (!voice) {
+      const audio = new Audio(weaponAudioUrls.minigun);
+      audio.preload = 'auto';
+      audio.loop = true;
+      audio.volume = 0;
+      audio.addEventListener('error', () => console.error(`[Fortmodd audio] Failed to load minigun loop ${weaponAudioUrls.minigun}.`));
+      audio.load();
+      voice = { audio, lastFireAt: now, x: player.x, y: player.y, isLocalSource: ownerId === localId, lastPlayAttemptAt: -Infinity };
+      minigunLoopVoices.set(ownerId, voice);
+    }
+    voice.lastFireAt = now;
+    voice.x = player.x;
+    voice.y = player.y;
+    voice.isLocalSource = ownerId === localId;
+  }
+
+  for (const [ownerId, voice] of Array.from(minigunLoopVoices.entries())) {
+    const player = players[ownerId];
+    const weapon = player?.weapons?.[Math.max(0, Math.min(2, player.activeSlot ?? 0))] ?? null;
+    const stopped = !player || player.eliminated || player.deadFrames > 0 || player.health <= 0 || player.inPlane || player.parachuting || weapon?.type !== 'minigun' || now - voice.lastFireAt > MINIGUN_LOOP_RELEASE_MS;
+    if (stopped) {
+      stopMinigunLoop(ownerId);
+      continue;
+    }
+
+    // Follow the current replicated/predicted position while the shooter keeps firing.
+    voice.x = player.x;
+    voice.y = player.y;
+    const distance = Math.hypot(voice.x - listenerX, voice.y - listenerY);
+    const maxDistance = 2600;
+    const audible = voice.isLocalSource || distance <= maxDistance;
+    const attenuation = voice.isLocalSource ? 1 : Math.pow(Math.max(0, 1 - distance / maxDistance), 1.12);
+    voice.audio.volume = Math.max(0, Math.min(1, weaponSoundPools.minigun.baseVolume * attenuation));
+    if (audible && voice.audio.paused && now - voice.lastPlayAttemptAt >= 350) {
+      voice.lastPlayAttemptAt = now;
+      try { voice.audio.currentTime = 0; } catch { /* metadata may still be loading */ }
+      const result = voice.audio.play();
+      if (result && typeof result.catch === 'function') {
+        void result.catch((error: unknown) => {
+          const name = error instanceof Error ? error.name : 'UnknownError';
+          console.error(`[Fortmodd audio] Minigun loop playback failed (${name}).`, error);
+        });
+      }
+    } else if (!audible && !voice.audio.paused) {
+      // Do not waste audio voices on shooters far outside the spatial hearing range.
+      voice.audio.pause();
+      try { voice.audio.currentTime = 0; } catch { /* metadata may not have loaded yet */ }
+    }
+  }
 }
 
 type PlayerAudioObservation = {
@@ -821,6 +890,7 @@ function updateGameAudio(state: GameState, localId: string): void {
   const bullets = state.bullets ?? [];
   const currentBulletIds = new Set<string>();
   const ownersPlayedThisFrame = new Set<string>();
+  const firedMinigunOwners = new Set<string>();
   for (const bullet of bullets) {
     if (!bullet?.id) continue;
     currentBulletIds.add(bullet.id);
@@ -830,7 +900,8 @@ function updateGameAudio(state: GameState, localId: string): void {
     const active = shooter.weapons?.[Math.max(0, Math.min(2, shooter.activeSlot ?? 0))] ?? null;
     const family = active ? weaponSoundFamily[active.type] : undefined;
     if (!family) continue;
-    playWeaponShotSound(family, bullet.owner, shooter.x, shooter.y, listenerX, listenerY, bullet.owner === localId);
+    if (family === 'minigun') firedMinigunOwners.add(bullet.owner);
+    else playWeaponShotSound(family, bullet.owner, shooter.x, shooter.y, listenerX, listenerY, bullet.owner === localId);
     ownersPlayedThisFrame.add(bullet.owner);
   }
 
@@ -840,10 +911,12 @@ function updateGameAudio(state: GameState, localId: string): void {
     const active = shooter?.weapons?.[Math.max(0, Math.min(2, shooter.activeSlot ?? 0))] ?? null;
     const family = active ? weaponSoundFamily[active.type] : undefined;
     if (!shooter || !family) continue;
-    playWeaponShotSound(family, id, shooter.x, shooter.y, listenerX, listenerY, id === localId);
+    if (family === 'minigun') firedMinigunOwners.add(id);
+    else playWeaponShotSound(family, id, shooter.x, shooter.y, listenerX, listenerY, id === localId);
     ownersPlayedThisFrame.add(id);
   }
 
+  updateMinigunLoopSounds(firedMinigunOwners, players, listenerX, listenerY, localId);
   lastKnownBulletIds.clear();
   for (const id of currentBulletIds) lastKnownBulletIds.add(id);
   audioHasInitialState = true;
@@ -1118,9 +1191,6 @@ function updateMuzzleFlashes(state: GameState): void {
   }
   for (const id of Array.from(lastMuzzleFlashAt.keys())) {
     if (!currentPlayerIds.has(id)) lastMuzzleFlashAt.delete(id);
-  }
-  for (const id of Array.from(lastMinigunSoundAt.keys())) {
-    if (!currentPlayerIds.has(id)) lastMinigunSoundAt.delete(id);
   }
   lastSparkBulletIds.clear();
   for (const id of currentBulletIds) lastSparkBulletIds.add(id);
@@ -2467,7 +2537,7 @@ function draw(state: GameState, playerId: string): void {
   const cameraPlayer = spectateTarget || player;
   const camX = cameraPlayer?.x ?? WORLD_W / 2;
   const camY = cameraPlayer?.y ?? WORLD_H / 2;
-  const zoom = width < 520 ? 0.85 : 1;
+  const zoom = cameraZoomForWidth(width);
   const viewport = makeWorldViewport(camX, camY, width, height, zoom);
 
   ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
