@@ -1,3 +1,13 @@
+## v42 — Vehicle contact damage fix and higher resolution
+
+- **Safer car contact:** a vehicle can damage players/NPCs only when it has a valid seated driver and is moving at a clear impact speed (6 pixels per tick or higher). Unoccupied cars that coast or are nudged by foot traffic no longer cause damage. The damage check also hugs the actual vehicle collider more closely, and impact damage cooldown is longer to prevent rapid repeated hits.
+- **Higher render resolution:** PixiJS output and text rasterization now use a 1.5× minimum and a 2× maximum device-pixel ratio (previously capped at 1.35×), improving sharpness even when the display reports a 1× scale while avoiding uncapped rendering cost.
+- **Sharper terrain:** cached ground chunks render at 0.75× scale instead of 0.5×, preserving more grass/road/biome detail. This moderately increases cache memory use; actors and HUD were already rendered at the renderer's active resolution.
+- Preserves `@pixi/sound` 6.0.3, airplane passenger interpolation fix, v40 combat feedback, Elite Cache event, audio settings, spectator controls, Rapier physics, and `predict: 'world'`.
+- **Validation limits:** source-level TypeScript check, JSON and lockfile checks, and ZIP integrity are checked locally. A live modd.io run and impact testing with multiple clients still need to be performed in the actual game.
+
+# Fortmodd v42 — Vehicle Contact Fix and Resolution Update
+
 ## v41 — Airplane passenger sync and @pixi/sound restored
 
 - Restored `@pixi/sound` 6.0.3 for PixiJS 8 and moved weapon/effect playback plus looping minigun audio back to the Pixi sound backend. Master, weapon, effects, and mute controls still apply through the existing settings UI.

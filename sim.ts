@@ -1487,40 +1487,47 @@ function vehicleActorDistanceSquared(vehicle: Vehicle, x: number, y: number): nu
   return outsideX * outsideX + outsideY * outsideY;
 }
 
-/** Apply server-authoritative impact damage after Rapier has resolved vehicle/actor contacts. */
+/** Apply server-authoritative damage only for a genuine, high-speed vehicle impact. */
 function applyVehicleImpactDamage(state: FortmoddState, ctx: any): void {
   for (const vehicle of state.vehicles) {
     const body = getRigidBody(ctx.physics, vehicle.physicsBody);
     if (!body) continue;
+
+    // An unoccupied vehicle may still coast or be nudged by physics/player contact.
+    // That should never turn walking up to a parked car into a damage source.
+    const driverId = vehicle.driverId;
+    const driver = driverId ? state.players[driverId] : undefined;
+    if (!driver || driver.eliminated || driver.deadFrames > 0 || driver.vehicleId !== vehicle.id) continue;
+
     const velocity = body.linvel();
     const speedPixelsPerTick = Math.max(vehicle.impactSpeedPixelsPerTick ?? 0, Math.hypot(velocity.x, velocity.y) * PHYSICS_SCALE / 20);
-    // A parked or barely rolling vehicle must never hurt actors just by touching them.
-    if (speedPixelsPerTick < 2.8) continue;
+    // Cars only hurt on clear momentum, not when creeping, stopping, or making light contact.
+    if (speedPixelsPerTick < 6.0) continue;
 
     const cooldowns = vehicle.impactCooldowns ?? (vehicle.impactCooldowns = {});
     for (const key of Object.keys(cooldowns)) {
       if (ctx.frame - cooldowns[key] > 120) delete cooldowns[key];
     }
     const kindMultiplier = vehicle.kind === 'bus' ? 1.22 : vehicle.kind === 'truck' ? 1.12 : vehicle.kind === 'boat' ? 0.52 : 1;
-    const impactDamage = Math.max(8, Math.round((10 + Math.min(14, Math.max(0, speedPixelsPerTick - 2.8) * 1.35)) * kindMultiplier));
+    const impactDamage = Math.max(6, Math.round((6 + Math.min(12, Math.max(0, speedPixelsPerTick - 6.0) * 1.1)) * kindMultiplier));
 
     for (const id of Object.keys(state.players).sort()) {
       const target = state.players[id];
       if (target.eliminated || target.deadFrames > 0 || target.health <= 0 || target.inPlane || target.parachuting || target.vehicleId) continue;
-      if (vehicleActorDistanceSquared(vehicle, target.x, target.y) > (PLAYER_R + 7) ** 2) continue;
+      // Keep the damage zone close to the actual vehicle body, rather than hurting nearby actors.
+      if (vehicleActorDistanceSquared(vehicle, target.x, target.y) > (PLAYER_R + 1.5) ** 2) continue;
       const key = `player:${id}`;
-      if (ctx.frame - (cooldowns[key] ?? -10000) < 16) continue;
+      if (ctx.frame - (cooldowns[key] ?? -10000) < 24) continue;
       cooldowns[key] = ctx.frame;
-      const driverId = vehicle.driverId && state.players[vehicle.driverId] ? vehicle.driverId : undefined;
       damagePlayer(state, target, impactDamage, driverId, vehicle.x, vehicle.y);
     }
 
     for (const npc of state.npcs) {
       if (npc.health <= 0) continue;
       const npcRadius = npc.kind === 'merchant' ? 10.5 : 9.5;
-      if (vehicleActorDistanceSquared(vehicle, npc.x, npc.y) > (npcRadius + 7) ** 2) continue;
+      if (vehicleActorDistanceSquared(vehicle, npc.x, npc.y) > (npcRadius + 1.5) ** 2) continue;
       const key = `npc:${npc.id}`;
-      if (ctx.frame - (cooldowns[key] ?? -10000) < 16) continue;
+      if (ctx.frame - (cooldowns[key] ?? -10000) < 24) continue;
       cooldowns[key] = ctx.frame;
       damageNPC(state, npc, impactDamage);
     }

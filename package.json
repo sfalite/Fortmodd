@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.41.0",
+  "version": "0.42.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd with PixiJS 8, Rapier 2D, @pixi/sound, airplane passenger sync, dynamic loot events and smoother multiplayer rendering.",
+  "description": "Fortmodd with PixiJS 8, Rapier 2D, @pixi/sound, airplane passenger sync, safer vehicle impacts, higher rendering resolution and smoother multiplayer rendering.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
