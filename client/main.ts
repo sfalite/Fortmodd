@@ -11,16 +11,7 @@ const WALL_MAX_HP = 150;
 const MAX_BUILD_DISTANCE = 120; // short building reach: 71% less than the previous 420 units
 const CAMERA_ZOOM_DESKTOP = 1.20; // zoom in: show less map and keep the player larger on screen
 const CAMERA_ZOOM_MOBILE = 1.05; // closer framing on narrow screens too
-const PARACHUTE_DURATION_FRAMES = 180; // must stay aligned with sim.ts
-const PARACHUTE_MAX_ZOOM_BOOST = 1.2; // strongly zoomed in at the start of a drop
 function cameraZoomForWidth(width: number): number { return width < 520 ? CAMERA_ZOOM_MOBILE : CAMERA_ZOOM_DESKTOP; }
-function cameraZoomForPlayer(width: number, player?: { parachuting?: boolean; parachuteFrames?: number } | null): number {
-  const baseZoom = cameraZoomForWidth(width);
-  if (!player?.parachuting) return baseZoom;
-  const remaining = Math.max(0, Math.min(1, (player.parachuteFrames ?? 0) / PARACHUTE_DURATION_FRAMES));
-  // The camera starts close and smoothly zooms back to normal as the landing approaches.
-  return baseZoom * (1 + PARACHUTE_MAX_ZOOM_BOOST * remaining);
-}
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const VICTORY_FRAMES = 200; // winner scoreboard remains for ten seconds
 const INTERMISSION_FRAMES = 200; // compatibility for rooms still reporting the older phase
@@ -240,7 +231,7 @@ function getInput() {
   const height = canvas!.clientHeight || window.innerHeight;
   const localPlayer = latestGameState?.players?.[currentGame?.player ?? ''];
   const localVisualOffset = localPlayer && latestGameState ? visualOffsetForPlayer(latestGameState, localPlayer, performance.now()) : { x: 0, y: 0 };
-  const zoom = cameraZoomForPlayer(width, localPlayer);
+  const zoom = cameraZoomForWidth(width);
   const cursorWorldX = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.x : localPlayer ? localPlayer.x + localVisualOffset.x + (keys.mouse.x - width / 2) / zoom : WORLD_W / 2;
   const cursorWorldY = buildConfirmPulse && pendingBuildCursor ? pendingBuildCursor.y : localPlayer ? localPlayer.y + localVisualOffset.y + (keys.mouse.y - height / 2) / zoom : WORLD_H / 2;
   if (pendingBuildConfirmFrames === 0) pendingBuildCursor = null;
@@ -2160,7 +2151,7 @@ function drawExplosion(c: CanvasRenderingContext2D, explosion: Explosion): void 
   c.strokeStyle = 'rgba(255,225,128,.9)'; c.lineWidth = 4 * t; c.beginPath(); c.arc(explosion.x, explosion.y, r * .78, 0, Math.PI * 2); c.stroke(); c.restore();
 }
 
-function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string, localParachuteFrames = 0): void {
+function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string): void {
   if (player.eliminated) return;
   if (player.deadFrames > 0) {
     c.save(); c.translate(player.x, player.y);
@@ -2169,41 +2160,16 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
     c.restore();
     return;
   }
-  // During a drop, scale each other parachutist relative to the local player's remaining
-  // descent time: fewer frames means visually lower/closer to the ground; more means higher.
-  let relativeFlightScale = 1;
-  if (player.parachuting && localParachuteFrames > 0) {
-    const delta = (player.parachuteFrames - localParachuteFrames) / PARACHUTE_DURATION_FRAMES;
-    relativeFlightScale = Math.max(0.58, Math.min(1.45, 1 + delta * 0.62));
-  }
-  c.save();
-  c.translate(player.x, player.y);
-  c.scale(relativeFlightScale, relativeFlightScale);
-  c.translate(-player.x, -player.y);
-
   c.fillStyle = 'rgba(26,51,30,.28)'; c.beginPath(); c.ellipse(player.x + 1, player.y + 7, 14, 8, 0, 0, Math.PI * 2); c.fill();
   if (player.parachuting) {
-    // Top-down light-red canopy, drawn overhead with cords running down to the player.
-    // The local canopy is intentionally extra large on screen; remote ones use relative scale.
-    const canopyScale = player.id === localId ? 1.9 : 1.45;
-    c.save(); c.translate(player.x, player.y - 25); c.scale(canopyScale, canopyScale);
-    c.strokeStyle = 'rgba(255,239,240,.94)'; c.lineWidth = 1.5;
-    c.beginPath();
-    c.moveTo(-20, 5); c.lineTo(-7, 24); c.moveTo(-9, 10); c.lineTo(-3, 24);
-    c.moveTo(9, 10); c.lineTo(3, 24); c.moveTo(20, 5); c.lineTo(7, 24);
-    c.stroke();
-    c.fillStyle = '#ff8b93';
-    c.beginPath(); c.moveTo(-28, 7);
-    c.bezierCurveTo(-31, -8, -19, -23, 0, -24);
-    c.bezierCurveTo(19, -23, 31, -8, 28, 7);
-    c.bezierCurveTo(14, 17, -14, 17, -28, 7); c.closePath(); c.fill();
-    c.strokeStyle = '#ffd6d9'; c.lineWidth = 2; c.stroke();
-    c.strokeStyle = 'rgba(255,226,228,.9)'; c.lineWidth = 1.2;
-    c.beginPath(); c.moveTo(0, -23); c.lineTo(0, 14); c.moveTo(-15, -18); c.lineTo(-7, 15); c.moveTo(15, -18); c.lineTo(7, 15); c.stroke();
-    c.fillStyle = 'rgba(255,239,240,.56)';
-    c.beginPath(); c.ellipse(0, -10, 13, 7, 0, 0, Math.PI * 2); c.fill();
+    c.save(); c.translate(player.x, player.y - 27);
+    c.strokeStyle = '#f4f3ed'; c.lineWidth = 1.8;
+    c.beginPath(); c.moveTo(-11, 1); c.lineTo(-4, 15); c.moveTo(11, 1); c.lineTo(4, 15); c.stroke();
+    c.fillStyle = '#f3ca48'; c.beginPath(); c.moveTo(-14, 2); c.quadraticCurveTo(-13, -15, 0, -15); c.quadraticCurveTo(13, -15, 14, 2); c.quadraticCurveTo(0, 10, -14, 2); c.fill();
+    c.strokeStyle = '#fff3b6'; c.lineWidth = 2; c.stroke();
     c.restore();
   }
+  c.save(); c.translate(player.x, player.y); c.rotate(player.aim);
   // Show the held-item graphic only when the selected slot actually contains an item.
   // This applies equally to human players and bots because both use the same Player state.
   const selectedWeapon = player.weapons?.[Math.max(0, Math.min(2, player.activeSlot ?? 0))] ?? null;
@@ -2231,7 +2197,6 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
   c.fillStyle = player.id === localId ? '#fff5bd' : '#f3f6ec'; c.fillText(player.name || 'Player', player.x, player.y - 20);
   c.fillStyle = 'rgba(20,30,22,.75)'; c.fillRect(player.x - 15, player.y - 17, 30, 3);
   c.fillStyle = '#74e26c'; c.fillRect(player.x - 15, player.y - 17, 30 * Math.max(0, player.health) / 100, 3);
-  c.restore(); // relative parachutist scale
 }
 
 function drawPlane(c: CanvasRenderingContext2D, plane: GameState['plane']): void {
@@ -3064,7 +3029,7 @@ function draw(state: GameState, playerId: string): void {
   const cameraPlayer = spectateTarget || player;
   const camX = cameraPlayer?.x ?? WORLD_W / 2;
   const camY = cameraPlayer?.y ?? WORLD_H / 2;
-  const zoom = cameraZoomForPlayer(width, cameraPlayer);
+  const zoom = cameraZoomForWidth(width);
   const viewport = makeWorldViewport(camX, camY, width, height, zoom);
 
   ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -3119,10 +3084,10 @@ function draw(state: GameState, playerId: string): void {
   let drawnPlayers = 0;
   for (const other of Object.values(state.players ?? {})) {
     if (other.vehicleId) continue;
-    if (other.id !== playerId && isWorldPointVisible(viewport, other.x, other.y, 90)) { drawPlayer(ctx!, other, playerId, player?.parachuting ? (player.parachuteFrames ?? 0) : 0); drawnPlayers += 1; }
+    if (other.id !== playerId && isWorldPointVisible(viewport, other.x, other.y, 52)) { drawPlayer(ctx!, other, playerId); drawnPlayers += 1; }
   }
   const localAvatar = state.players?.[playerId];
-  if (localAvatar && !localAvatar.vehicleId && isWorldPointVisible(viewport, localAvatar.x, localAvatar.y, 90)) { drawPlayer(ctx!, localAvatar, playerId, player?.parachuting ? (player.parachuteFrames ?? 0) : 0); drawnPlayers += 1; }
+  if (localAvatar && !localAvatar.vehicleId && isWorldPointVisible(viewport, localAvatar.x, localAvatar.y, 52)) { drawPlayer(ctx!, localAvatar, playerId); drawnPlayers += 1; }
   lastRenderCounts = { obstacles: drawnObstacles, loot: drawnLoot, walls: drawnWalls, players: drawnPlayers, vehicles: drawnVehicles, npcs: drawnNpcs };
   drawPhysicsShapes(ctx!, state);
   if (buildModeActive && state.phase === 'playing' && player && !player.eliminated && player.deadFrames === 0 && !player.inPlane && !player.parachuting) drawBuildPreview(ctx!, state, player, width, height, camX, camY, zoom);
