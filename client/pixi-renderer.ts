@@ -131,6 +131,9 @@ export class PixiCanvasContext {
   private spriteIndex = 0;
   private maskIndex = 0;
   private clipContainerIndex = 0;
+  // Per-frame child order cursors let pooled nodes stay attached to their Pixi containers.
+  // Removing and re-adding the whole scene every RAF was creating avoidable scene-graph churn.
+  private childCursors = new Map<Container, number>();
   private width = 800;
   private height = 600;
   private initialized = false;
@@ -186,7 +189,29 @@ export class PixiCanvasContext {
   }
 
   render(): void {
-    if (this.initialized) this.app.render();
+    if (!this.initialized) return;
+    // Hide only the unused tail of each pool. Active nodes remain attached in a stable
+    // child order, avoiding repeated scene-graph detach/re-attach and render-list invalidation on every frame.
+    for (let i = this.graphicIndex; i < this.graphicsPool.length; i += 1) this.graphicsPool[i].visible = false;
+    for (let i = this.textIndex; i < this.textPool.length; i += 1) this.textPool[i].visible = false;
+    for (let i = this.spriteIndex; i < this.spritePool.length; i += 1) this.spritePool[i].visible = false;
+    for (let i = this.maskIndex; i < this.maskPool.length; i += 1) {
+      this.maskPool[i].visible = false;
+      this.maskPool[i].renderable = false;
+    }
+    for (let i = this.clipContainerIndex; i < this.clipContainerPool.length; i += 1) {
+      this.clipContainerPool[i].mask = null;
+      this.clipContainerPool[i].visible = false;
+    }
+    // Prune only trailing children that were not touched this frame. This keeps Pixi's
+    // traversal proportional to the active scene while retaining the active display list.
+    const rootActiveCount = this.childCursors.get(this.root) ?? 0;
+    if (this.root.children.length > rootActiveCount) this.root.removeChildren(rootActiveCount, this.root.children.length);
+    for (const container of this.clipContainerPool) {
+      const activeCount = this.childCursors.get(container) ?? 0;
+      if (container.children.length > activeCount) container.removeChildren(activeCount, container.children.length);
+    }
+    this.app.render();
   }
 
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void {
@@ -195,13 +220,34 @@ export class PixiCanvasContext {
 
   clearRect(_x: number, _y: number, _w: number, _h: number): void {
     if (!this.initialized) return;
-    this.root.removeChildren();
-    for (const container of this.clipContainerPool) { container.mask = null; container.removeChildren(); }
+    // Reset cursors rather than emptying containers. Reused Pixi display objects keep
+    // their parent and usually their position in the child list from one frame to the next.
     this.graphicIndex = this.textIndex = this.spriteIndex = this.maskIndex = this.clipContainerIndex = 0;
+    this.childCursors.set(this.root, 0);
+    for (const container of this.clipContainerPool) {
+      container.mask = null;
+      container.visible = false;
+      this.childCursors.set(container, 0);
+    }
     this.currentContainer = this.root;
     this.path = [];
     this.stateStack = [];
     this.state = this.defaultState();
+  }
+
+  private placeChildInFrame(parent: Container, child: any): void {
+    const index = this.childCursors.get(parent) ?? 0;
+    this.childCursors.set(parent, index + 1);
+    // Fast path for the common case: the same display list is drawn in the same order
+    // every frame. This avoids an O(n) children.indexOf() for every primitive (O(n²) overall).
+    if (child.parent === parent && parent.children[index] === child) return;
+    if (child.parent !== parent) {
+      parent.addChildAt(child, Math.min(index, parent.children.length));
+      return;
+    }
+    const currentIndex = parent.children.indexOf(child);
+    const targetIndex = Math.min(index, Math.max(0, parent.children.length - 1));
+    if (currentIndex !== targetIndex) parent.setChildIndex(child, targetIndex);
   }
 
   save(): void { this.stateStack.push({ state: { ...this.state, transform: cloneTransform(this.state.transform), lineDash: [...this.state.lineDash] }, container: this.currentContainer }); }
@@ -314,9 +360,9 @@ export class PixiCanvasContext {
     this.drawPathInto(mask);
     mask.fill({ color: 0xffffff, alpha: 1 });
     mask.renderable = false;
-    this.currentContainer.addChild(mask);
+    this.placeChildInFrame(this.currentContainer, mask);
     const clipped = this.getClipContainer();
-    this.currentContainer.addChild(clipped);
+    this.placeChildInFrame(this.currentContainer, clipped);
     clipped.mask = mask;
     this.currentContainer = clipped;
   }
@@ -434,7 +480,7 @@ export class PixiCanvasContext {
     let graphic = this.graphicsPool[this.graphicIndex];
     if (!graphic) { graphic = new Graphics(); this.graphicsPool[this.graphicIndex] = graphic; }
     this.graphicIndex += 1; graphic.clear(); graphic.alpha = 1; graphic.visible = true; graphic.renderable = true;
-    this.currentContainer.addChild(graphic);
+    this.placeChildInFrame(this.currentContainer, graphic);
     return graphic;
   }
   private getMaskGraphic(): Graphics {
@@ -456,7 +502,7 @@ export class PixiCanvasContext {
     if (this.textValueCache.get(node) !== value) { node.text = value; this.textValueCache.set(node, value); }
     if (this.textStyleCache.get(node) !== style) { node.style = style; this.textStyleCache.set(node, style); }
     node.alpha = 1; node.visible = true; node.renderable = true;
-    this.currentContainer.addChild(node);
+    this.placeChildInFrame(this.currentContainer, node);
     return node;
   }
   private getSprite(texture: Texture): Sprite {
@@ -465,7 +511,7 @@ export class PixiCanvasContext {
     this.spriteIndex += 1;
     if (this.spriteTextureCache.get(node) !== texture) { node.texture = texture; this.spriteTextureCache.set(node, texture); }
     node.visible = true; node.renderable = true;
-    this.currentContainer.addChild(node);
+    this.placeChildInFrame(this.currentContainer, node);
     return node;
   }
   private textureFor(image: CanvasImageSource): Texture {

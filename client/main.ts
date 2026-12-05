@@ -362,9 +362,11 @@ function capturePositionSnapshots(state: GameState, frame: number, now: number):
   for (const item of state.vehicles ?? []) appendPositionSnapshot(`vehicle:${item.id}`, item, frame, now, `${item.kind}:${item.driverId ?? ''}`, active);
   for (const item of state.npcs ?? []) appendPositionSnapshot(`npc:${item.id}`, item, frame, now, `${item.kind}:${item.health <= 0}`, active);
   for (const item of state.physicsProps ?? []) appendPositionSnapshot(`prop:${item.id}`, item, frame, now, item.kind, active);
-  for (const item of (state.debris ?? []).filter((candidate) => candidate.physicsBody !== undefined)) appendPositionSnapshot(`debris:${item.id}`, item, frame, now, String(item.physicsBody ?? ''), active);
+  for (const item of state.debris ?? []) {
+    if (item.physicsBody !== undefined) appendPositionSnapshot(`debris:${item.id}`, item, frame, now, String(item.physicsBody ?? ''), active);
+  }
   if (state.plane?.active) appendPositionSnapshot('plane:main', state.plane, frame, now, 'active', active);
-  for (const key of Array.from(positionHistory.keys())) if (!active.has(key)) positionHistory.delete(key);
+  for (const key of positionHistory.keys()) if (!active.has(key)) positionHistory.delete(key);
 }
 
 function interpolateAngle(a: number, b: number, t: number): number {
@@ -451,12 +453,21 @@ function correctionOffset(filter: { offsetX: number; offsetY: number; offsetAt: 
   return { x: filter.offsetX * weight, y: filter.offsetY * weight };
 }
 
-function captureEntityCorrections(prefix: string, items: Array<{ id: string; x: number; y: number; kind?: string; angle?: number }>, maxStep: number, frame: number, now: number): void {
+function captureEntityCorrections(
+  prefix: string,
+  items: Array<{ id: string; x: number; y: number; kind?: string; angle?: number; physicsBody?: number | null }>,
+  maxStep: number,
+  frame: number,
+  now: number,
+  physicalDebrisOnly = false,
+  defaultKind = '',
+): void {
   const present = new Set<string>();
   for (const entity of items) {
+    if (physicalDebrisOnly && entity.physicsBody === undefined) continue;
     const key = `${prefix}:${entity.id}`;
     present.add(key);
-    const modeKey = `${entity.kind ?? ''}`;
+    const modeKey = `${entity.kind ?? defaultKind}`;
     let filter = entityVisualCorrections.get(key);
     if (!filter) {
       entityVisualCorrections.set(key, { lastX: entity.x, lastY: entity.y, lastAt: now, lastFrame: frame, offsetX: 0, offsetY: 0, offsetAt: now, modeKey });
@@ -480,7 +491,7 @@ function captureEntityCorrections(prefix: string, items: Array<{ id: string; x: 
     }
     filter.lastX = entity.x; filter.lastY = entity.y; filter.lastAt = now; filter.lastFrame = frame; filter.modeKey = modeKey;
   }
-  for (const key of Array.from(entityVisualCorrections.keys())) {
+  for (const key of entityVisualCorrections.keys()) {
     if (key.startsWith(`${prefix}:`) && !present.has(key)) entityVisualCorrections.delete(key);
   }
 }
@@ -536,14 +547,14 @@ function captureRenderCorrections(state: GameState): void {
     filter.lastFrame = frame;
     filter.modeKey = modeKey;
   }
-  for (const id of Array.from(playerVisualCorrections.keys())) {
+  for (const id of playerVisualCorrections.keys()) {
     if (!present.has(id)) playerVisualCorrections.delete(id);
   }
 
-  captureEntityCorrections('vehicle', (state.vehicles ?? []).map((item) => ({ ...item, kind: item.kind })), 40, frame, now);
-  captureEntityCorrections('npc', (state.npcs ?? []).map((item) => ({ ...item, kind: item.kind })), 19, frame, now);
-  captureEntityCorrections('prop', (state.physicsProps ?? []).map((item) => ({ ...item, kind: item.kind })), 58, frame, now);
-  captureEntityCorrections('debris', (state.debris ?? []).filter((item) => item.physicsBody !== undefined).map((item) => ({ ...item, kind: 'physical' })), 90, frame, now);
+  captureEntityCorrections('vehicle', state.vehicles ?? [], 40, frame, now);
+  captureEntityCorrections('npc', state.npcs ?? [], 19, frame, now);
+  captureEntityCorrections('prop', state.physicsProps ?? [], 58, frame, now);
+  captureEntityCorrections('debris', state.debris ?? [], 90, frame, now, true, 'physical');
 
   const plane = state.plane;
   if (!plane) { planeVisualCorrection = null; return; }
@@ -597,6 +608,22 @@ function smoothEntityCollection<T extends { id: string; x: number; y: number }>(
   return output ?? items;
 }
 
+function smoothPhysicalDebris(items: Debris[] | undefined, now: number): Debris[] | undefined {
+  if (!items?.length) return items;
+  let output: Debris[] | null = null;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.physicsBody === undefined) continue;
+    const filter = entityVisualCorrections.get(`debris:${item.id}`);
+    if (!filter) continue;
+    const offset = correctionOffset(filter, now);
+    if (Math.abs(offset.x) <= 0.01 && Math.abs(offset.y) <= 0.01) continue;
+    if (!output) output = items.slice();
+    output[index] = { ...item, x: item.x + offset.x, y: item.y + offset.y };
+  }
+  return output ?? items;
+}
+
 function makeStableRenderState(state: GameState, localId: string, now: number): GameState {
   state = stateForBufferedRendering(state, localId, now);
   const planeOffset = state.plane?.active && planeVisualCorrection?.active
@@ -622,11 +649,7 @@ function makeStableRenderState(state: GameState, localId: string, now: number): 
   const vehicles = smoothEntityCollection('vehicle', state.vehicles, now);
   const npcs = smoothEntityCollection('npc', state.npcs, now);
   const physicsProps = smoothEntityCollection('prop', state.physicsProps, now);
-  const debris = smoothEntityCollection('debris', state.debris?.filter((item) => item.physicsBody !== undefined), now);
-  const smoothDebris = debris && state.debris ? (() => {
-    const physicalById = new Map(debris.map((item) => [item.id, item]));
-    return state.debris!.map((item) => physicalById.get(item.id) ?? item);
-  })() : state.debris;
+  const smoothDebris = smoothPhysicalDebris(state.debris, now);
   if (!renderPlayers && renderPlane === state.plane && vehicles === state.vehicles && npcs === state.npcs && physicsProps === state.physicsProps && smoothDebris === state.debris) return state;
   return { ...state, plane: renderPlane, players: renderPlayers ?? state.players, vehicles, npcs, physicsProps, debris: smoothDebris };
 }
@@ -691,24 +714,21 @@ function querySpatialItems<T extends { id: string }>(index: SpatialBucketIndex, 
   return result;
 }
 function spatialSignature<T extends { id: string }>(items: T[], boundsFor: (item: T) => Rect): SpatialCollectionSignature {
-  // Hash stable IDs plus the grid cells touched by each object's bounds. A moving
-  // loot stack only rebuilds the index when it crosses a cell, not every small step.
+  // Hash IDs and numeric bucket coordinates directly. The former String(Math.floor(...))
+  // calls allocated four temporary strings for every item on every worker snapshot.
   let hash = 2166136261;
-  const mix = (value: string) => {
-    for (let i = 0; i < value.length; i += 1) {
-      hash ^= value.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    hash ^= 124;
-    hash = Math.imul(hash, 16777619);
+  const mixString = (value: string) => {
+    for (let i = 0; i < value.length; i += 1) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+    hash = Math.imul(hash ^ 124, 16777619);
   };
+  const mixNumber = (value: number) => { hash = Math.imul(hash ^ (value | 0), 16777619); };
   for (const item of items) {
     const bounds = boundsFor(item);
-    mix(item.id);
-    mix(String(Math.floor(bounds.x / RENDER_BUCKET_SIZE)));
-    mix(String(Math.floor(bounds.y / RENDER_BUCKET_SIZE)));
-    mix(String(Math.floor((bounds.x + Math.max(0, bounds.w)) / RENDER_BUCKET_SIZE)));
-    mix(String(Math.floor((bounds.y + Math.max(0, bounds.h)) / RENDER_BUCKET_SIZE)));
+    mixString(item.id);
+    mixNumber(Math.floor(bounds.x / RENDER_BUCKET_SIZE));
+    mixNumber(Math.floor(bounds.y / RENDER_BUCKET_SIZE));
+    mixNumber(Math.floor((bounds.x + Math.max(0, bounds.w)) / RENDER_BUCKET_SIZE));
+    mixNumber(Math.floor((bounds.y + Math.max(0, bounds.h)) / RENDER_BUCKET_SIZE));
   }
   return {
     length: items.length,
@@ -721,8 +741,13 @@ function sameSpatialSignature(a: SpatialCollectionSignature, b: SpatialCollectio
   return a.length === b.length && a.firstId === b.firstId && a.lastId === b.lastId && a.fingerprint === b.fingerprint;
 }
 function fillCurrentMap<T extends { id: string }>(map: Map<string, T>, items: T[]): void {
-  map.clear();
+  // Refresh values in-place every snapshot. Most frames contain the same IDs, so do not
+  // clear/rebuild the map; only allocate a membership set when additions/removals occur.
   for (const item of items) map.set(item.id, item);
+  if (map.size === items.length) return;
+  const activeIds = new Set<string>();
+  for (const item of items) activeIds.add(item.id);
+  for (const id of map.keys()) if (!activeIds.has(id)) map.delete(id);
 }
 function refreshSceneSpatialIndexes(state: GameState): void {
   const obstacles = state.obstacles ?? [];
@@ -979,7 +1004,12 @@ type PlayerAudioObservation = {
 const lastPlayerAudioObservations = new Map<string, PlayerAudioObservation>();
 const lastKnownBulletIds = new Set<string>();
 const lastKnownExplosionIds = new Set<string>();
-let lastLocalLootSnapshot = '';
+type LocalLootAudioSnapshot = {
+  weapons: Array<{ type: string; reserve: number } | null>;
+  health: number; shield: number; wood: number; coins: number;
+  speedActive: boolean; stormActive: boolean; magnetActive: boolean;
+};
+let lastLocalLootSnapshot: LocalLootAudioSnapshot | null = null;
 let audioHasInitialState = false;
 
 function updateGameAudio(state: GameState, localId: string): void {
@@ -994,19 +1024,31 @@ function updateGameAudio(state: GameState, localId: string): void {
   const currentlyPresent = new Set(Object.keys(players));
   const ammoShotOwners = new Set<string>();
   if (localPlayer) {
-    const snapshot = JSON.stringify({
+    // Keep a small structural snapshot instead of JSON.stringify/parse on every worker message.
+    // Those per-tick serializations were short individually but produced avoidable garbage.
+    const snapshot: LocalLootAudioSnapshot = {
       weapons: (localPlayer.weapons ?? []).map((weapon) => weapon ? { type: weapon.type, reserve: weapon.reserve } : null),
-      health: localPlayer.health, shield: localPlayer.shield, wood: localPlayer.wood, coins: localPlayer.coins, speedActive: (localPlayer.speedBoostFrames ?? 0) > 0, stormActive: (localPlayer.stormGuardFrames ?? 0) > 0, magnetActive: (localPlayer.magnetFrames ?? 0) > 0,
-    });
-    if (audioHasInitialState && lastLocalLootSnapshot && snapshot !== lastLocalLootSnapshot) {
-      try {
-        const before = JSON.parse(lastLocalLootSnapshot) as { weapons: Array<{type:string;reserve:number}|null>; health:number; shield:number; wood:number; coins:number; speedActive:boolean; stormActive:boolean; magnetActive:boolean };
-        const after = JSON.parse(snapshot) as typeof before;
-        const gainedWeapon = after.weapons.some((weapon, index) => !!weapon && (!before.weapons[index] || before.weapons[index]?.type !== weapon.type));
-        const gainedReserve = after.weapons.some((weapon, index) => !!weapon && !!before.weapons[index] && weapon.type === before.weapons[index]?.type && weapon.reserve > (before.weapons[index]?.reserve ?? 0));
-        const gainedStat = after.health > before.health || after.shield > before.shield || after.wood > before.wood || after.coins > before.coins || (!before.speedActive && after.speedActive) || (!before.stormActive && after.stormActive) || (!before.magnetActive && after.magnetActive);
-        if (gainedWeapon || gainedReserve || gainedStat) playSpatialSound(itemPickupPool, localPlayer.x, localPlayer.y, listenerX, listenerY, true);
-      } catch { /* snapshot was malformed; audio stays available */ }
+      health: localPlayer.health, shield: localPlayer.shield, wood: localPlayer.wood, coins: localPlayer.coins,
+      speedActive: (localPlayer.speedBoostFrames ?? 0) > 0,
+      stormActive: (localPlayer.stormGuardFrames ?? 0) > 0,
+      magnetActive: (localPlayer.magnetFrames ?? 0) > 0,
+    };
+    const before = lastLocalLootSnapshot;
+    if (audioHasInitialState && before) {
+      let gainedWeapon = false;
+      let gainedReserve = false;
+      for (let index = 0; index < snapshot.weapons.length; index += 1) {
+        const weapon = snapshot.weapons[index];
+        const oldWeapon = before.weapons[index];
+        if (weapon && (!oldWeapon || oldWeapon.type !== weapon.type)) gainedWeapon = true;
+        if (weapon && oldWeapon && weapon.type === oldWeapon.type && weapon.reserve > oldWeapon.reserve) gainedReserve = true;
+      }
+      const gainedStat = snapshot.health > before.health || snapshot.shield > before.shield
+        || snapshot.wood > before.wood || snapshot.coins > before.coins
+        || (!before.speedActive && snapshot.speedActive)
+        || (!before.stormActive && snapshot.stormActive)
+        || (!before.magnetActive && snapshot.magnetActive);
+      if (gainedWeapon || gainedReserve || gainedStat) playSpatialSound(itemPickupPool, localPlayer.x, localPlayer.y, listenerX, listenerY, true);
     }
     lastLocalLootSnapshot = snapshot;
   }
@@ -1173,7 +1215,6 @@ function loadCareerProfile(): CareerProfile {
   } catch { return { ...EMPTY_CAREER }; }
 }
 let careerProfile = loadCareerProfile();
-let careerCloudSignature = '';
 let careerPlayerId = '';
 let careerRound = -1;
 let lastCareerServerWins = 0;
@@ -1182,7 +1223,12 @@ let lastCareerDamage = 0;
 let careerRoundKills = 0;
 let careerRoundDamage = 0;
 let careerPoiRound = new Set<string>();
-let careerLootSnapshot = '';
+type CareerLootSnapshot = {
+  weapons: Array<[string, number, number] | null>;
+  health: number; shield: number; wood: number; coins: number;
+  speed: number; guard: number; magnet: number;
+};
+let careerLootSnapshot: CareerLootSnapshot | null = null;
 let careerLastPersistAt = 0;
 let careerVehicleFrame = -1;
 function unlockCareerTitles(): void {
@@ -1207,10 +1253,21 @@ function updateCareerProgress(state: GameState, localId: string): void {
       vehicleTicks: Math.max(0, Math.floor(player.careerProfile.vehicleTicks ?? 0)),
       unlockedTitles: Array.isArray(player.careerProfile.unlockedTitles) ? player.careerProfile.unlockedTitles.filter((v): v is string => typeof v === 'string') : [],
     };
-    const signature = JSON.stringify(cloudProfile);
-    if (signature !== careerCloudSignature) {
+    const currentProfile = careerProfile;
+    const sameTitles = currentProfile.unlockedTitles.length === cloudProfile.unlockedTitles.length
+      && currentProfile.unlockedTitles.every((title, index) => title === cloudProfile.unlockedTitles[index]);
+    const sameProfile = currentProfile.wins === cloudProfile.wins
+      && currentProfile.matches === cloudProfile.matches
+      && currentProfile.totalKills === cloudProfile.totalKills
+      && currentProfile.totalDamage === cloudProfile.totalDamage
+      && currentProfile.bestKills === cloudProfile.bestKills
+      && currentProfile.bestDamage === cloudProfile.bestDamage
+      && currentProfile.poiVisits === cloudProfile.poiVisits
+      && currentProfile.lootFinds === cloudProfile.lootFinds
+      && currentProfile.vehicleTicks === cloudProfile.vehicleTicks
+      && sameTitles;
+    if (!sameProfile) {
       careerProfile = cloudProfile;
-      careerCloudSignature = signature;
       const now = performance.now();
       if (now - careerLastPersistAt > 2500) {
         saveCareerProfile(); // optional local cache only; modd.io cloud save remains authoritative
@@ -1274,14 +1331,23 @@ function updateCareerProgress(state: GameState, localId: string): void {
   if (player.vehicleId && (state.frame ?? 0) !== careerVehicleFrame) {
     careerProfile.vehicleTicks += 1; careerVehicleFrame = state.frame ?? 0; changed = true;
   }
-  const lootSnapshot = JSON.stringify({ weapons: (player.weapons ?? []).map((w) => w ? [w.type, w.ammo, w.reserve] : null), health: player.health, shield: player.shield, wood: player.wood, coins: player.coins, speed: player.speedBoostFrames, guard: player.stormGuardFrames, magnet: player.magnetFrames });
-  if (careerLootSnapshot && lootSnapshot !== careerLootSnapshot) {
-    try {
-      const before = JSON.parse(careerLootSnapshot) as { weapons: Array<[string, number, number] | null>; health: number; shield: number; wood: number; coins: number; speed: number; guard: number; magnet: number };
-      const after = JSON.parse(lootSnapshot) as typeof before;
-      const gained = after.weapons.some((w, i) => !!w && (!before.weapons[i] || w[0] !== before.weapons[i]?.[0] || w[2] > (before.weapons[i]?.[2] ?? 0))) || after.health > before.health || after.shield > before.shield || after.wood > before.wood || after.coins > before.coins || after.speed > before.speed || after.guard > before.guard || after.magnet > before.magnet;
-      if (gained) { careerProfile.lootFinds += 1; changed = true; }
-    } catch { /* Ignore a damaged browser-local stats snapshot. */ }
+  const lootSnapshot: CareerLootSnapshot = {
+    weapons: (player.weapons ?? []).map((weapon) => weapon ? [weapon.type, weapon.ammo, weapon.reserve] : null),
+    health: player.health, shield: player.shield, wood: player.wood, coins: player.coins,
+    speed: player.speedBoostFrames, guard: player.stormGuardFrames, magnet: player.magnetFrames,
+  };
+  const beforeLoot = careerLootSnapshot;
+  if (beforeLoot) {
+    let gainedWeapon = false;
+    for (let index = 0; index < lootSnapshot.weapons.length; index += 1) {
+      const weapon = lootSnapshot.weapons[index];
+      const oldWeapon = beforeLoot.weapons[index];
+      if (weapon && (!oldWeapon || weapon[0] !== oldWeapon[0] || weapon[2] > oldWeapon[2])) gainedWeapon = true;
+    }
+    const gained = gainedWeapon || lootSnapshot.health > beforeLoot.health || lootSnapshot.shield > beforeLoot.shield
+      || lootSnapshot.wood > beforeLoot.wood || lootSnapshot.coins > beforeLoot.coins
+      || lootSnapshot.speed > beforeLoot.speed || lootSnapshot.guard > beforeLoot.guard || lootSnapshot.magnet > beforeLoot.magnet;
+    if (gained) { careerProfile.lootFinds += 1; changed = true; }
   }
   careerLootSnapshot = lootSnapshot;
   unlockCareerTitles();
@@ -1558,6 +1624,8 @@ const GROUND_CHUNK_SIZE = 1024;
 const GROUND_CACHE_SCALE = 0.75;
 const groundChunkCache = new Map<string, HTMLCanvasElement>();
 let groundCacheMapSignature = '';
+let groundCacheMapRound = -1;
+let groundCacheMapPhase: GameState['phase'] | '' = '';
 
 function groundMapSignature(state: GameState): string {
   const biomes = (state.biomes ?? []).map((b) => `${b.id}:${b.kind}:${b.x},${b.y},${b.rx},${b.ry},${b.rotation}`).join(';');
@@ -1718,11 +1786,17 @@ function drawGround(c: CanvasRenderingContext2D, state: GameState, camX: number,
   }
   c.restore();
 
-  const signature = groundMapSignature(state);
-  if (signature !== groundCacheMapSignature) {
-    groundChunkCache.clear();
-    groundCacheMapSignature = signature;
+  const mapBoundaryPhaseChanged = state.phase !== groundCacheMapPhase
+    && (state.phase === 'waiting' || state.phase === 'countdown' || state.phase === 'intermission');
+  if (state.round !== groundCacheMapRound || mapBoundaryPhaseChanged) {
+    const signature = groundMapSignature(state);
+    if (signature !== groundCacheMapSignature) {
+      groundChunkCache.clear();
+      groundCacheMapSignature = signature;
+    }
+    groundCacheMapRound = state.round;
   }
+  groundCacheMapPhase = state.phase;
 
   const halfW = width / (2 * zoom);
   const halfH = height / (2 * zoom);
@@ -2625,15 +2699,22 @@ function drawDamageDirectionIndicator(c: CanvasRenderingContext2D, width: number
 function syncSpectatorControls(state: GameState, localId: string): void {
   const local = state.players?.[localId];
   const active = !!local?.eliminated && state.phase !== 'waiting' && state.phase !== 'countdown';
-  if (spectatorControls) spectatorControls.hidden = !active;
+  if (spectatorControls && spectatorControls.hidden !== !active) spectatorControls.hidden = !active;
   if (!active) { spectatorTargetId = null; return; }
   const live = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-  if (!live.length) { if (spectatorTargetName) spectatorTargetName.textContent = 'NO PLAYERS LEFT'; if (spectatorPrevButton) spectatorPrevButton.disabled = true; if (spectatorNextButton) spectatorNextButton.disabled = true; spectatorTargetId = null; return; }
+  if (!live.length) {
+    if (spectatorTargetName && spectatorTargetName.textContent !== 'NO PLAYERS LEFT') spectatorTargetName.textContent = 'NO PLAYERS LEFT';
+    if (spectatorPrevButton && !spectatorPrevButton.disabled) spectatorPrevButton.disabled = true;
+    if (spectatorNextButton && !spectatorNextButton.disabled) spectatorNextButton.disabled = true;
+    spectatorTargetId = null; return;
+  }
   if (!live.some((candidate) => candidate.id === spectatorTargetId)) spectatorTargetId = live.find((candidate) => candidate.id === state.winnerId)?.id ?? live[0].id;
   const target = live.find((candidate) => candidate.id === spectatorTargetId) ?? live[0];
-  if (spectatorTargetName) spectatorTargetName.textContent = `WATCHING ${target.name}`;
-  if (spectatorPrevButton) spectatorPrevButton.disabled = live.length < 2;
-  if (spectatorNextButton) spectatorNextButton.disabled = live.length < 2;
+  const label = `WATCHING ${target.name}`;
+  if (spectatorTargetName && spectatorTargetName.textContent !== label) spectatorTargetName.textContent = label;
+  const controlsDisabled = live.length < 2;
+  if (spectatorPrevButton && spectatorPrevButton.disabled !== controlsDisabled) spectatorPrevButton.disabled = controlsDisabled;
+  if (spectatorNextButton && spectatorNextButton.disabled !== controlsDisabled) spectatorNextButton.disabled = controlsDisabled;
 }
 
 function cycleSpectatorTarget(direction: number): void {
@@ -3021,7 +3102,8 @@ function draw(state: GameState, playerId: string): void {
     pendingBuildCursor = null;
   }
   const canUseCrosshair = state.phase === 'playing' && !!player && !player.eliminated && player.deadFrames === 0 && !!serverMenu?.hidden;
-  canvas!.style.cursor = canUseCrosshair ? 'none' : 'default';
+  const desiredCursor = canUseCrosshair ? 'none' : 'default';
+  if (canvas!.style.cursor !== desiredCursor) canvas!.style.cursor = desiredCursor;
   const livePlayers = Object.values(state.players ?? {}).filter((candidate) => !candidate.eliminated && candidate.deadFrames === 0 && candidate.health > 0);
   const spectateTarget = player?.eliminated
     ? (livePlayers.find((candidate) => candidate.id === spectatorTargetId) || livePlayers.find((candidate) => candidate.id === state.winnerId) || livePlayers[0])
