@@ -83,7 +83,7 @@ type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy:
 type POIKind = 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield';
 type PointOfInterest = { id: string; name: string; kind: POIKind; x: number; y: number; radius: number };
 type VehicleKind = 'car' | 'truck' | 'bus' | 'boat';
-type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[]; physicsBody?: number | null };
+type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[]; physicsBody?: number | null; impactCooldowns?: Record<string, number>; impactSpeedPixelsPerTick?: number };
 type NPCKind = 'guard' | 'scout' | 'merchant';
 type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number; physicsBody?: number | null };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
@@ -812,6 +812,13 @@ function stepRapierPhysics(state: FortmoddState, ctx: any, playerIds: string[]):
     body.setLinvel({ x: velocityX, y: velocityY }, true);
   }
 
+  // Preserve incoming vehicle speed before contact resolution can slow the body down;
+  // impact damage after the step uses this authoritative pre-collision speed.
+  for (const vehicle of state.vehicles) {
+    const body = getRigidBody(world, vehicle.physicsBody);
+    const velocity = body?.linvel();
+    vehicle.impactSpeedPixelsPerTick = velocity ? Math.hypot(velocity.x, velocity.y) * PHYSICS_SCALE / 20 : 0;
+  }
   world.step();
 
   for (const id of playerIds) {
@@ -1288,6 +1295,59 @@ function updateVehicles(state: FortmoddState, ctx: any): void {
       vehicle.driverId = vehicle.passengers.shift()!;
       const replacement = state.players[vehicle.driverId];
       if (replacement) { replacement.vehicleId = vehicle.id; replacement.x = vehicle.x; replacement.y = vehicle.y; }
+    }
+  }
+}
+
+function vehicleActorDistanceSquared(vehicle: Vehicle, x: number, y: number): number {
+  const half = vehiclePhysicsHalfExtents(vehicle);
+  const dx = x - vehicle.x;
+  const dy = y - vehicle.y;
+  const cosine = Math.cos(vehicle.angle);
+  const sine = Math.sin(vehicle.angle);
+  const localX = cosine * dx + sine * dy;
+  const localY = -sine * dx + cosine * dy;
+  const outsideX = Math.max(0, Math.abs(localX) - half.x);
+  const outsideY = Math.max(0, Math.abs(localY) - half.y);
+  return outsideX * outsideX + outsideY * outsideY;
+}
+
+/** Apply server-authoritative impact damage after Rapier has resolved vehicle/actor contacts. */
+function applyVehicleImpactDamage(state: FortmoddState, ctx: any): void {
+  for (const vehicle of state.vehicles) {
+    const body = getRigidBody(ctx.physics, vehicle.physicsBody);
+    if (!body) continue;
+    const velocity = body.linvel();
+    const speedPixelsPerTick = Math.max(vehicle.impactSpeedPixelsPerTick ?? 0, Math.hypot(velocity.x, velocity.y) * PHYSICS_SCALE / 20);
+    // A parked or barely rolling vehicle must never hurt actors just by touching them.
+    if (speedPixelsPerTick < 2.8) continue;
+
+    const cooldowns = vehicle.impactCooldowns ?? (vehicle.impactCooldowns = {});
+    for (const key of Object.keys(cooldowns)) {
+      if (ctx.frame - cooldowns[key] > 120) delete cooldowns[key];
+    }
+    const kindMultiplier = vehicle.kind === 'bus' ? 1.22 : vehicle.kind === 'truck' ? 1.12 : vehicle.kind === 'boat' ? 0.52 : 1;
+    const impactDamage = Math.max(8, Math.round((10 + Math.min(14, Math.max(0, speedPixelsPerTick - 2.8) * 1.35)) * kindMultiplier));
+
+    for (const id of Object.keys(state.players).sort()) {
+      const target = state.players[id];
+      if (target.eliminated || target.deadFrames > 0 || target.health <= 0 || target.inPlane || target.parachuting || target.vehicleId) continue;
+      if (vehicleActorDistanceSquared(vehicle, target.x, target.y) > (PLAYER_R + 7) ** 2) continue;
+      const key = `player:${id}`;
+      if (ctx.frame - (cooldowns[key] ?? -10000) < 16) continue;
+      cooldowns[key] = ctx.frame;
+      const driverId = vehicle.driverId && state.players[vehicle.driverId] ? vehicle.driverId : undefined;
+      damagePlayer(state, target, impactDamage, driverId);
+    }
+
+    for (const npc of state.npcs) {
+      if (npc.health <= 0) continue;
+      const npcRadius = npc.kind === 'merchant' ? 10.5 : 9.5;
+      if (vehicleActorDistanceSquared(vehicle, npc.x, npc.y) > (npcRadius + 7) ** 2) continue;
+      const key = `npc:${npc.id}`;
+      if (ctx.frame - (cooldowns[key] ?? -10000) < 16) continue;
+      cooldowns[key] = ctx.frame;
+      damageNPC(state, npc, impactDamage);
     }
   }
 }
@@ -2503,7 +2563,7 @@ function shoot(state: FortmoddState, player: Player, ctx: any): void {
 
 export default defineSim({
   name: 'fortmodd',
-  version: '33',
+  version: '34',
   // Deterministic Rapier 2D is supplied through the modd.io SDK driver; no local runtime/WASM folder is vendored.
   physics: rapier(RAPIER, { gravity: { x: 0, y: 0 }, timestep: 1 / 20 }),
   // Keep whole-world prediction to preserve the current immediate-input behavior.
@@ -2674,6 +2734,7 @@ export default defineSim({
     updateVehicles(state, ctx);
     updateNPCs(state, ctx, playerIds);
     stepRapierPhysics(state, ctx, playerIds);
+    applyVehicleImpactDamage(state, ctx);
     const ticksAfterStart = Math.max(0, state.roundFrame - STORM_START_FRAME);
     state.storm.radius = state.roundFrame < ROUND_DURATION_FRAMES
       ? Math.max(170, 3800 - ticksAfterStart * 0.54)

@@ -1,3 +1,10 @@
+# Fortmodd v34 — Vehicle Impacts, Minigun Audio & Camera Zoom
+
+## v34 update
+- Minigun audio now uses a per-shooter looping voice, starts when a confirmed shot/ammo delta is observed, follows the shooter spatially, and fades out after firing stops instead of retriggering a 1.25-second clip every throttle interval.
+- Moving vehicles deal server-authoritative contact damage to players (including bots) and NPCs after Rapier resolves collisions. Parked/slow vehicles do not damage actors; per-target cooldowns avoid damage every tick. Impact speed is sampled before the physics solver reduces velocity.
+- Camera zoom is reduced to 0.82 on desktop and 0.72 on narrow/mobile screens. Build cursor world coordinates use the same zoom values to keep placement and aiming aligned.
+
 # Fortmodd v32 — PixiJS Rendering Performance Update
 
 **Build v0.32 — caches static terrain into PixiJS texture chunks, reduces per-frame graphics work, caps high-DPI rendering cost, and keeps the v31 terrain fix plus v30 CSP/Quick Play fixes.**

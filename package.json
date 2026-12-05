@@ -1,9 +1,9 @@
 {
   "name": "fortmodd",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "private": true,
   "type": "module",
-  "description": "Fortmodd with PixiJS 8 full-scene renderer, deterministic Rapier 2D physics, cached terrain, translucent blue sandstorm overlay, scenic transparent menu backdrop, and lift-only city devices.",
+  "description": "Fortmodd with PixiJS 8 full-scene renderer, deterministic Rapier 2D physics, synchronized minigun loop audio, vehicle impact damage, and wider gameplay camera view.",
   "scripts": {
     "dev": "moddio dev",
     "test": "moddio test",
