@@ -1,6 +1,36 @@
+# Fortmodd v48 — Browser Freeze Reduction
+
+**Current build.** Based on the latest available v47 package, this release reduces repeated PixiJS scene-graph churn and temporary allocations in rendering, state callbacks, scene indexes, and the deterministic physics/bot hot paths. It preserves the current gameplay, high-resolution renderer, v44 parachute behavior, Yuka + PathFinding.js, PixiJS 8, `@pixi/sound`, Rapier 2D, the storm, and previous features.
+
+## v48 — Browser freeze and frame-time reduction
+
+- **PixiJS display-list pooling:** the renderer no longer removes every root child and empties all clip containers on each animation frame. It reuses pooled `Graphics`, `Text`, `Sprite`, mask, and clip objects in stable child order, and trims only unused trailing children after a frame. The fast path checks the expected child at the current slot instead of calling `children.indexOf()` for every primitive.
+- **Static terrain cache:** terrain-map signatures are recomputed at round/phase boundaries instead of rebuilding biome/road strings on every RAF.
+- **Render-state debris smoothing:** removed per-frame `filter` → `Map` → `map` allocations by smoothing physical debris in one pass and only copying when a visual correction is needed.
+- **Worker snapshot handling:** correction capture consumes vehicle/NPC/prop/debris arrays directly instead of mapping each entity to a temporary object; debris filtering is done in loops. Loot/audio and career-change detection now compare small in-memory snapshots instead of doing `JSON.stringify()` and `JSON.parse()` on almost every state callback.
+- **Scene indexes:** spatial signatures hash numeric bucket coordinates directly without converting every cell coordinate into temporary strings. Current-ID maps update in place and prune only when membership changes.
+- **DOM writes:** cursor and spectator controls update DOM properties only when values actually change.
+- **Deterministic simulation:** bot navigation geometry is hashed once per simulation frame even when multiple bots request routes in the same tick. Rapier entity collections reuse cached sorted views until member references/order change, preserving the deterministic sort order. Destroyed-building shape keys no longer allocate/sort a copied list of destroyed parts every physics tick.
+- The supplied report is for **v54**, while the latest source ZIP/repository available for inspection was **v47**. The minified names `LM()`, `Kn()` and `g2()` do not identify Fortmodd source functions without the v54 bundle/source map. The report also appears to mix seconds and milliseconds for the worst frame, so verify units in the original export. These changes fix verifiable hot paths in the available source and might not include code added to v54.
+- **Validation limits:** TypeScript is checked with temporary ambient declarations for unavailable runtime packages; JSON/manifests and ZIP integrity are checked. This environment has not run official `moddio test`, a browser profiler, or a live player-minute benchmark, so the actual freeze reduction must be confirmed after importing v48.
+
+
+---
+
+## v47 — Parachute immunity guard
+
+- The authoritative `damagePlayer` entry point now returns immediately while `target.parachuting` is true. This blocks damage from bullets, explosive splash, NPC attacks, storm/overtime damage, and any other systems routed through the shared damage function.
+- The guard runs before health/shield changes, damage statistics, hit feedback, kill attribution, and healing interruption are updated.
+- Existing vehicle impact damage and NPC targeting already exclude parachuting actors; those guards are retained.
+- Immunity ends when the authoritative parachute timer expires and the player/bot transitions to landed (`parachuting = false`). The airplane state itself is not made invulnerable by this change.
+- **Validation limits:** source-level assertions, JSON/lockfile checks, TypeScript check (if the available project compiler allows without the SDK runtime), and ZIP integrity are checked locally. No official modd.io determinism test or live multiplayer session was run.
+
+---
+
 # Fortmodd v46 — Bot Navigation AI (PathFinding.js + Yuka)
 
 **Current build.** This version is based on v44, so it restores the previous parachute visuals, camera zoom and damage behavior, without the v45 top-down red canopy, altitude-based camera zoom, relative airborne player scaling, or global airborne damage immunity. It preserves the v44 mouse-guided, faster 9-second descent, storm overlay, sound, Rapier physics, and the earlier gameplay features.
+
 
 ## v46 — bot navigation libraries
 

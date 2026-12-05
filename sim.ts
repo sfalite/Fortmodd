@@ -556,8 +556,14 @@ type BotNavDirection = { x: number; y: number; waypointX: number; waypointY: num
 type BotNavCacheEntry = { key: string; grid: any };
 const botNavGridCache: BotNavCacheEntry[] = [];
 
+const botNavGeometryKeyCache = new WeakMap<object, { frame: number; key: string }>();
+
 function botNavGeometryKey(state: FortmoddState): string {
-  // A compact deterministic FNV-1a signature invalidates the cache when walls or destructible geometry change.
+  // Several bots may request a path in one simulation tick. Hash static geometry only
+  // once per state/frame rather than rescanning every wall and obstacle for each bot.
+  const frame = state.frame ?? -1;
+  const cached = botNavGeometryKeyCache.get(state as object);
+  if (cached && cached.frame === frame) return cached.key;
   let hash = 2166136261;
   const add = (value: string | number): void => {
     const text = String(value);
@@ -572,7 +578,9 @@ function botNavGeometryKey(state: FortmoddState): string {
   }
   add('#walls#');
   for (const wall of state.walls) { add(wall.id); add(wall.x); add(wall.y); add(wall.w); add(wall.h); add('|'); }
-  return hash.toString(36);
+  const key = hash.toString(36);
+  botNavGeometryKeyCache.set(state as object, { frame, key });
+  return key;
 }
 
 function buildBotNavigationGrid(state: FortmoddState, key: string): any {
@@ -900,7 +908,7 @@ function obstaclePhysicsGroup(obstacle: Obstacle): { membership: number; filter:
 }
 
 function obstaclePhysicsShapeKey(obstacle: Obstacle): string {
-  const destroyed = [...(obstacle.destroyedParts ?? [])].sort((a, b) => a - b).join(',');
+  const destroyed = (obstacle.destroyedParts ?? []).join(',');
   return [obstacle.kind, obstacle.x, obstacle.y, obstacle.w ?? '', obstacle.h ?? '', obstacle.r ?? '', obstacle.buildingSize ?? '', obstacle.buildingStyle ?? '', destroyed].join('|');
 }
 
@@ -1156,19 +1164,36 @@ function cleanupUnreferencedPhysicsBodies(state: FortmoddState, world: any): voi
   for (const handle of stale) removeRigidBody(world, handle);
 }
 
+type SortedPhysicsCollection = { sourceRefs: object[]; sorted: any[] };
+const sortedPhysicsCollections = new WeakMap<object, SortedPhysicsCollection>();
+
+function getSortedPhysicsEntities<T extends { id: string }>(items: T[]): T[] {
+  const cached = sortedPhysicsCollections.get(items as object);
+  if (cached && cached.sourceRefs.length === items.length) {
+    let unchanged = true;
+    for (let index = 0; index < items.length; index += 1) {
+      if (cached.sourceRefs[index] !== items[index]) { unchanged = false; break; }
+    }
+    if (unchanged) return cached.sorted as T[];
+  }
+  const sorted = items.slice().sort(compareEntityIds);
+  sortedPhysicsCollections.set(items as object, { sourceRefs: items.slice(), sorted });
+  return sorted;
+}
+
 function ensureRapierBodies(state: FortmoddState, ctx: any, playerIds: string[]): void {
   const world = ctx.physics;
   ensurePhysicsBoundaries(state, world);
-  for (const obstacle of [...state.obstacles].sort(compareEntityIds)) ensureObstaclePhysicsBody(obstacle, world);
-  for (const wall of [...state.walls].sort(compareEntityIds)) ensureWallPhysicsBody(wall, world);
-  for (const vehicle of [...state.vehicles].sort(compareEntityIds)) ensureVehiclePhysicsBody(vehicle, world);
-  for (const npc of [...state.npcs].sort(compareEntityIds)) {
+  for (const obstacle of getSortedPhysicsEntities(state.obstacles)) ensureObstaclePhysicsBody(obstacle, world);
+  for (const wall of getSortedPhysicsEntities(state.walls)) ensureWallPhysicsBody(wall, world);
+  for (const vehicle of getSortedPhysicsEntities(state.vehicles)) ensureVehiclePhysicsBody(vehicle, world);
+  for (const npc of getSortedPhysicsEntities(state.npcs)) {
     if (npc.health <= 0) destroyEntityPhysicsBody(npc, world);
     else ensureNPCPhysicsBody(npc, world);
   }
-  for (const loot of [...state.loot].sort(compareEntityIds)) ensurePickupSensor(loot, 8, world);
-  for (const chest of [...state.chests].sort(compareEntityIds)) ensurePickupSensor(chest, chest.kind === 'supply' || chest.kind === 'elite' ? 20 : 16, world);
-  for (const prop of [...state.physicsProps].sort(compareEntityIds)) ensurePhysicsPropBody(prop, world, state);
+  for (const loot of getSortedPhysicsEntities(state.loot)) ensurePickupSensor(loot, 8, world);
+  for (const chest of getSortedPhysicsEntities(state.chests)) ensurePickupSensor(chest, chest.kind === 'supply' || chest.kind === 'elite' ? 20 : 16, world);
+  for (const prop of getSortedPhysicsEntities(state.physicsProps)) ensurePhysicsPropBody(prop, world, state);
   for (const piece of state.debris) ensurePhysicalDebrisBody(piece, world);
   for (const id of playerIds) {
     const player = state.players[id];
@@ -2782,7 +2807,10 @@ function finishReload(player: Player): void {
 }
 
 function damagePlayer(state: FortmoddState, target: Player, amount: number, attackerId?: string, sourceX?: number, sourceY?: number, critical = false): void {
-  if (target.eliminated || target.deadFrames > 0) return;
+  // Parachuting actors are fully damage-immune until the authoritative landing transition.
+  // Keep this guard at the central damage entry point so weapons, explosions, storm ticks,
+  // NPC attacks, and vehicle impacts cannot alter health, shields, stats, or kill attribution.
+  if (target.eliminated || target.deadFrames > 0 || target.parachuting) return;
   const sourcePlayer = attackerId ? state.players[attackerId] : undefined;
   target.lastAttackerId = sourcePlayer && sourcePlayer.id !== target.id ? sourcePlayer.id : null;
   target.lastDamageCritical = critical;
