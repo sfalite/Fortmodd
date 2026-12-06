@@ -28,6 +28,34 @@
         </section>
       </div>
       <button id="game-settings" class="settings-toggle" type="button" hidden>SETTINGS ⚙</button>
+      <button id="dev-suite-toggle" class="dev-suite-toggle" type="button" hidden aria-expanded="false">DEV SUITE · F8</button>
+      <div id="dev-suite-overlay" class="menu-overlay dev-suite-overlay" hidden>
+        <section class="menu-panel dev-suite-panel" aria-label="Fortmodd developer suite">
+          <div class="menu-heading"><span class="brand-mark large">F</span><div><h1>FORTMODD DEV SUITE</h1><p>PERFORMANCE · WORLD TOOLS · ECS INSPECTOR</p></div><button id="dev-suite-close" class="secondary-button" type="button">CLOSE · ESC</button></div>
+          <div class="dev-suite-tabs" role="tablist" aria-label="Developer suite tabs">
+            <button class="dev-suite-tab" data-dev-tab="performance" aria-selected="true" type="button">PERFORMANCE</button>
+            <button class="dev-suite-tab" data-dev-tab="world" aria-selected="false" type="button">WORLD / EVENTS</button>
+            <button class="dev-suite-tab" data-dev-tab="editor" aria-selected="false" type="button" id="dev-map-editor-tab" hidden>MAP EDITOR</button>
+          </div>
+          <section data-dev-panel="performance" class="dev-suite-panel-section">
+            <h2>LIVE PERFORMANCE</h2><pre id="dev-performance-data" class="dev-suite-pre">Waiting for a live match…</pre>
+            <canvas id="dev-performance-graph" width="560" height="90" aria-label="Recent frame time graph"></canvas>
+            <p class="menu-footer">This is a local client monitor. Network bytes are not guessed when the SDK does not expose them.</p>
+          </section>
+          <section data-dev-panel="world" class="dev-suite-panel-section" hidden>
+            <h2>WORLD / EVENT DIRECTOR</h2><pre id="dev-world-data" class="dev-suite-pre">Waiting for world state…</pre>
+            <button id="dev-export-world" class="secondary-button" type="button">EXPORT WORLD SUMMARY JSON</button>
+            <p class="menu-footer">The procedural map, Yuka/PathFinding AI and dynamic event director remain in the authoritative modd.io simulation.</p>
+          </section>
+          <section data-dev-panel="editor" class="dev-suite-panel-section" hidden>
+            <h2>MAP EDITOR · OWNER TOOL</h2>
+            <p class="menu-description">Available only to the local player named <strong>free2win</strong>. Edit the point-of-interest draft and save it to the current modd.io draft when the SDK grants editor permissions.</p>
+            <div class="dev-editor-actions"><button id="dev-load-pois" class="secondary-button" type="button">LOAD CURRENT POIs</button><button id="dev-save-pois" class="primary-button" type="button">SAVE DRAFT TO MODD.IO</button><button id="dev-download-pois" class="secondary-button" type="button">DOWNLOAD JSON</button></div>
+            <textarea id="dev-map-json" class="dev-suite-editor" spellcheck="false" rows="15" aria-label="Map points of interest JSON"></textarea>
+            <p id="dev-editor-status" class="menu-status" role="status">Editor locked until player name is verified.</p>
+          </section>
+        </section>
+      </div>
       <div id="settings-overlay" class="menu-overlay settings-overlay" hidden>
         <section class="menu-panel settings-panel" aria-label="Fortmodd audio settings">
           <div class="menu-heading"><span class="brand-mark large">♫</span><div><h1>AUDIO SETTINGS</h1><p>PERSONAL SOUND MIX</p></div></div>

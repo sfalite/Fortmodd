@@ -1,6 +1,7 @@
-import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, switchRoom } from '@moddio/client/browser';
+import { atMenu, controls, joinRoom, mergeSelf, pageRooms, playInWorker, project, switchRoom } from '@moddio/client/browser';
 import { Sound, sound } from '@pixi/sound';
 import { PixiCanvasContext } from './pixi-renderer';
+import { EntityComponentIndex } from './entity-index';
 
 const WORLD_W = 6000;
 const WORLD_H = 4500;
@@ -25,6 +26,25 @@ const returnMatchButton = document.querySelector<HTMLButtonElement>('#return-mat
 const refreshServersButton = document.querySelector<HTMLButtonElement>('#refresh-servers');
 const menuToggleButton = document.querySelector<HTMLButtonElement>('#open-menu');
 const gameSettingsButton = document.querySelector<HTMLButtonElement>('#game-settings');
+const devSuiteToggle = document.querySelector<HTMLButtonElement>('#dev-suite-toggle');
+const devSuiteOverlay = document.querySelector<HTMLDivElement>('#dev-suite-overlay');
+const devSuiteClose = document.querySelector<HTMLButtonElement>('#dev-suite-close');
+const devPerformanceData = document.querySelector<HTMLElement>('#dev-performance-data');
+const devPerformanceGraph = document.querySelector<HTMLCanvasElement>('#dev-performance-graph');
+const devWorldData = document.querySelector<HTMLElement>('#dev-world-data');
+const devMapEditorTab = document.querySelector<HTMLButtonElement>('#dev-map-editor-tab');
+const devMapJson = document.querySelector<HTMLTextAreaElement>('#dev-map-json');
+const devEditorStatus = document.querySelector<HTMLElement>('#dev-editor-status');
+const devLoadPois = document.querySelector<HTMLButtonElement>('#dev-load-pois');
+const devSavePois = document.querySelector<HTMLButtonElement>('#dev-save-pois');
+const devDownloadPois = document.querySelector<HTMLButtonElement>('#dev-download-pois');
+const devExportWorld = document.querySelector<HTMLButtonElement>('#dev-export-world');
+const devTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dev-tab]'));
+const entityComponentIndex = new EntityComponentIndex();
+const devFrameTimes: number[] = [];
+let devSuiteLastRefresh = 0;
+let devSuiteLastFrameAt = performance.now();
+let devSuiteLastFrame = -1;
 const settingsOverlay = document.querySelector<HTMLDivElement>('#settings-overlay');
 const openSettingsMenuButton = document.querySelector<HTMLButtonElement>('#open-settings-menu');
 const settingsCloseButton = document.querySelector<HTMLButtonElement>('#settings-close');
@@ -106,6 +126,8 @@ function queueSlotSelection(slot: number): void {
 
 window.addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key === 'F3') { debugOverlayEnabled = !debugOverlayEnabled; event.preventDefault(); }
+  if (!event.repeat && event.key === 'F8' && isFree2Win()) { toggleDevSuite(); event.preventDefault(); }
+  if (event.key === 'Escape' && devSuiteOverlay && !devSuiteOverlay.hidden) { setDevSuiteOpen(false); event.preventDefault(); }
   if (!event.repeat && event.key.toLowerCase() === 'm') {
     const target = event.target;
     if (!(target instanceof HTMLElement) || !target.closest('input, textarea, select, [contenteditable="true"]')) {
@@ -291,7 +313,7 @@ type FallenTree = { id: string; x: number; y: number; angle: number; length: num
 type Loot = { id: string; x: number; y: number; type: string; amount: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary'; ammo?: number; reserve?: number };
 type WorldPing = { id: string; ownerId: string; x: number; y: number; createdFrame: number; expiresFrame: number };
 type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' | 'elite' };
-type DynamicEvent = { id: string; kind: 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
+type DynamicEvent = { id: string; kind: 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog' | 'lightning_storm'; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type PointOfInterest = { id: string; name: string; kind: 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield'; x: number; y: number; radius: number };
 type Vehicle = { id: string; kind: 'car' | 'truck' | 'bus' | 'boat'; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[] };
 type NPC = { id: string; name: string; kind: 'guard' | 'scout' | 'merchant'; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number };
@@ -2143,7 +2165,7 @@ function drawPhysicsShapes(c: CanvasRenderingContext2D, state: GameState): void 
 
 function drawWeatherOverlay(c: CanvasRenderingContext2D, state: GameState, camX: number, camY: number, width: number, height: number): void {
   const event = state.dynamicEvent;
-  if (!event || event.phase !== 'active' || !['rain', 'snowfall', 'sandstorm', 'fog'].includes(event.kind)) return;
+  if (!event || event.phase !== 'active' || !['rain', 'snowfall', 'sandstorm', 'fog', 'lightning_storm'].includes(event.kind)) return;
   const reach = event.radius + Math.hypot(width, height) * 0.65;
   if ((camX - event.x) ** 2 + (camY - event.y) ** 2 > reach * reach) return;
   const frame = state.frame ?? 0;
@@ -2157,7 +2179,7 @@ function drawWeatherOverlay(c: CanvasRenderingContext2D, state: GameState, camX:
   } else if (event.kind === 'rain') {
     c.fillStyle = 'rgba(42,74,111,.06)'; c.fillRect(0, 0, width, height);
     c.strokeStyle = 'rgba(195,220,244,.38)'; c.lineWidth = 1;
-    for (let i = 0; i < 82; i += 1) {
+    for (let i = 0; i < 104; i += 1) {
       const x = (i * 83 + frame * 5) % (width + 20) - 10;
       const y = (i * 137 + frame * 11) % (height + 20) - 10;
       c.beginPath(); c.moveTo(x, y); c.lineTo(x - 5, y + 13); c.stroke();
@@ -2165,10 +2187,25 @@ function drawWeatherOverlay(c: CanvasRenderingContext2D, state: GameState, camX:
   } else if (event.kind === 'snowfall') {
     c.fillStyle = 'rgba(213,235,246,.05)'; c.fillRect(0, 0, width, height);
     c.fillStyle = 'rgba(244,250,255,.55)';
-    for (let i = 0; i < 60; i += 1) {
-      const x = (i * 97 + Math.sin((frame + i * 17) * 0.015) * 24) % width;
+    for (let i = 0; i < 72; i += 1) {
+      const x = (i * 97 + Math.sin((frame + i * 17) * 0.015) * (28 + i % 4 * 7)) % width;
       const y = (i * 151 + frame * (0.7 + (i % 4) * 0.13)) % height;
       c.beginPath(); c.arc(x, y, 1 + (i % 3) * 0.45, 0, Math.PI * 2); c.fill();
+    }
+    c.strokeStyle = 'rgba(235,246,255,.18)'; c.lineWidth = 1;
+    for (let i = 0; i < 12; i += 1) {
+      const x = (i * 113 + frame * (1.4 + i % 3 * 0.35)) % (width + 60) - 30;
+      const y = (i * 71 + frame * 0.55) % height;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + 14 + i % 4 * 4, y - 2); c.stroke();
+    }
+  } else if (event.kind === 'lightning_storm') {
+    c.fillStyle = 'rgba(20,35,66,.15)'; c.fillRect(0, 0, width, height);
+    if (frame % 100 < 3 || frame % 137 < 2) c.fillStyle = 'rgba(218,232,255,.16)', c.fillRect(0, 0, width, height);
+    c.strokeStyle = 'rgba(190,216,255,.6)'; c.lineWidth = 1.5;
+    for (let i = 0; i < 5; i += 1) {
+      const x = (i * 137 + frame * 0.7) % (width + 80) - 40;
+      const y = (i * 83 + frame * 0.35) % (height * 0.65);
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x - 6, y + 13); c.lineTo(x + 3, y + 19); c.lineTo(x - 7, y + 33); c.stroke();
     }
   } else {
     // The sandstorm gets a translucent blue environmental tint; dust streaks remain sandy so the event is readable.
@@ -2543,20 +2580,22 @@ function drawDynamicEvent(c: CanvasRenderingContext2D, state: GameState): void {
     c.strokeStyle = 'rgba(213,255,219,.55)'; c.lineWidth = 1.5; c.beginPath(); c.arc(event.x, event.y, event.radius * 0.78, 0, Math.PI * 2); c.stroke();
     c.restore(); return;
   }
-  if (event.kind === 'rain' || event.kind === 'fog') {
+  if (event.kind === 'rain' || event.kind === 'fog' || event.kind === 'lightning_storm') {
     c.save();
     const fog = event.kind === 'fog';
-    c.fillStyle = fog ? `rgba(190,205,205,${0.11 + pulse * 0.05})` : `rgba(85,147,190,${0.07 + pulse * 0.025})`;
+    const lightning = event.kind === 'lightning_storm';
+    c.fillStyle = fog ? `rgba(190,205,205,${0.11 + pulse * 0.05})` : lightning ? `rgba(89,122,196,${0.12 + pulse * 0.04})` : `rgba(85,147,190,${0.07 + pulse * 0.025})`;
     c.beginPath(); c.arc(event.x, event.y, event.radius, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = fog ? `rgba(207,222,218,${0.35 + pulse * .2})` : `rgba(133,202,239,${0.45 + pulse * .18})`;
+    c.strokeStyle = fog ? `rgba(207,222,218,${0.35 + pulse * .2})` : lightning ? `rgba(194,213,255,${0.52 + pulse * .2})` : `rgba(133,202,239,${0.45 + pulse * .18})`;
     c.lineWidth = 3; c.setLineDash([12, 10]); c.beginPath(); c.arc(event.x, event.y, event.radius - 4, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
-    for (let i = 0; i < (fog ? 24 : 70); i += 1) {
+    for (let i = 0; i < (fog ? 24 : lightning ? 12 : 70); i += 1) {
       const seed = i * 2.399963229728653;
       const radial = (0.14 + ((i * 37) % 83) / 100) * event.radius;
       const drift = time * (fog ? 0.22 : 1.9);
       const px = event.x + Math.cos(seed + drift * .004) * radial;
       const py = event.y + Math.sin(seed * 1.7 + drift * .009) * radial;
       if (fog) { c.fillStyle = 'rgba(232,241,237,.13)'; c.beginPath(); c.ellipse(px, py, 26 + (i % 5) * 8, 8 + (i % 4) * 2, seed, 0, Math.PI * 2); c.fill(); }
+      else if (lightning) { c.strokeStyle = 'rgba(215,228,255,.65)'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(px, py); c.lineTo(px - 4, py + 10); c.lineTo(px + 2, py + 16); c.stroke(); }
       else { c.strokeStyle = 'rgba(197,231,249,.55)'; c.lineWidth = 1.3; c.beginPath(); c.moveTo(px, py); c.lineTo(px - 5, py + 15); c.stroke(); }
     }
     c.restore(); return;
@@ -2597,6 +2636,7 @@ function drawDynamicEventHud(c: CanvasRenderingContext2D, state: GameState, widt
   else if (event.kind === 'sandstorm') label = `SANDSTORM • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   else if (event.kind === 'snowfall') label = `SNOWFALL • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   else if (event.kind === 'rain') label = `RAIN FRONT • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
+  else if (event.kind === 'lightning_storm') label = `LIGHTNING STORM • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   else label = `FOG BANK • ${Math.max(0, Math.ceil((event.endFrame - state.roundFrame) / 20))}s`;
   const cardW = Math.min(340, width - 24); const x = (width - cardW) / 2; const y = 42;
   c.save(); c.fillStyle = 'rgba(14,28,21,.90)'; roundRect(c, x, y, cardW, 26, 7); c.fill();
@@ -3355,6 +3395,127 @@ function draw(state: GameState, playerId: string): void {
   pixiRenderer.render();
 }
 
+function isFree2Win(): boolean {
+  const localId = currentGame?.player ?? '';
+  const name = latestGameState?.players?.[localId]?.name;
+  return typeof name === 'string' && name.trim().toLowerCase() === 'free2win';
+}
+function setDevSuiteOpen(open: boolean): void {
+  if (!isFree2Win()) open = false;
+  if (devSuiteOverlay) devSuiteOverlay.hidden = !open;
+  if (devSuiteToggle) devSuiteToggle.setAttribute('aria-expanded', String(open));
+  if (open) refreshDevSuite(true);
+}
+function toggleDevSuite(): void { setDevSuiteOpen(!!devSuiteOverlay?.hidden); }
+function setDevSuiteTab(tab: string): void {
+  if (tab === 'editor' && !isFree2Win()) return;
+  for (const button of devTabs) button.setAttribute('aria-selected', String(button.dataset.devTab === tab));
+  for (const panel of Array.from(document.querySelectorAll<HTMLElement>('[data-dev-panel]'))) panel.hidden = panel.dataset.devPanel !== tab;
+  refreshDevSuite(true);
+}
+function hashWorld(state: GameState): string {
+  let hash = 2166136261;
+  const source = [...(state.pois ?? []), ...(state.obstacles ?? []).slice(0, 100)].map((item: any) => `${item.id}:${Math.round(item.x)}:${Math.round(item.y)}:${item.kind ?? ''}`).join('|');
+  for (let i = 0; i < source.length; i++) { hash ^= source.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+function exportJsonFile(filename: string, value: unknown): void {
+  const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function loadPoiDraft(): void {
+  if (!isFree2Win() || !devMapJson) return;
+  const pois = latestGameState?.pois ?? [];
+  devMapJson.value = JSON.stringify(pois.map((poi: any) => ({ id: poi.id, name: poi.name, kind: poi.kind, x: Math.round(poi.x), y: Math.round(poi.y), radius: poi.radius })), null, 2);
+  if (devEditorStatus) devEditorStatus.textContent = `Loaded ${pois.length} points of interest from the current world. Saving creates a modd.io draft file; it does not mutate the live authoritative match.`;
+}
+function parsePoiDraft(): Array<{id:string;name:string;kind:string;x:number;y:number;radius:number}> {
+  if (!devMapJson) throw new Error('Map editor is not available.');
+  const parsed = JSON.parse(devMapJson.value);
+  if (!Array.isArray(parsed) || parsed.length > 64) throw new Error('Expected an array with no more than 64 POIs.');
+  const seen = new Set<string>();
+  return parsed.map((item: any, index: number) => {
+    const id = String(item?.id ?? `custom_poi_${index + 1}`).trim();
+    const name = String(item?.name ?? '').trim();
+    const kind = String(item?.kind ?? 'market').trim();
+    const x = Number(item?.x), y = Number(item?.y), radius = Number(item?.radius ?? 250);
+    if (!id || !name || !kind || seen.has(id)) throw new Error(`POI ${index + 1}: ID, name and kind must be valid and IDs unique.`);
+    if (![x, y, radius].every(Number.isFinite) || x < 0 || x > WORLD_W || y < 0 || y > WORLD_H || radius < 40 || radius > 1200) throw new Error(`POI ${index + 1}: coordinates/radius are outside the allowed range.`);
+    seen.add(id); return { id, name, kind, x, y, radius };
+  });
+}
+async function savePoiDraft(): Promise<void> {
+  if (!isFree2Win() || !devEditorStatus) return;
+  try {
+    const pois = parsePoiDraft();
+    devEditorStatus.textContent = 'Saving map draft through the modd.io editor API…';
+    const api = project as unknown as { saveFile?: (path: string, contents: string) => Promise<{ok:boolean;error?:string;code?:string}> };
+    if (typeof api.saveFile !== 'function') throw new Error('This modd.io client does not expose project.saveFile in the current room. Use Download JSON instead.');
+    const result = await api.saveFile('maps/fortmodd-map-draft.json', JSON.stringify({ version: 1, world: { width: WORLD_W, height: WORLD_H }, pois }, null, 2));
+    if (!result?.ok) throw new Error(result?.error || result?.code || 'modd.io refused to save this draft. Open the game in the editor preview and try again.');
+    devEditorStatus.textContent = `Saved ${pois.length} POIs to maps/fortmodd-map-draft.json in the current modd.io draft. This does not publish automatically.`;
+  } catch (error) { devEditorStatus.textContent = error instanceof Error ? error.message : 'Unable to save map draft.'; }
+}
+function refreshDevSuite(force = false): void {
+  if (!isFree2Win()) {
+    if (devSuiteToggle) devSuiteToggle.hidden = true;
+    if (devMapEditorTab) devMapEditorTab.hidden = true;
+    setDevSuiteOpen(false);
+    return;
+  }
+  if (devSuiteToggle) devSuiteToggle.hidden = false;
+  if (devMapEditorTab) devMapEditorTab.hidden = false;
+  const now = performance.now();
+  if (!force && now - devSuiteLastRefresh < 500) return;
+  devSuiteLastRefresh = now;
+  const state = latestGameState;
+  if (!state) return;
+  entityComponentIndex.sync(state);
+  const local = state.players?.[currentGame?.player ?? ''];
+  const categories = entityComponentIndex.countByKind();
+  const memory = (performance as any).memory;
+  const longFrameCount = devFrameTimes.filter((ms) => ms >= 50).length;
+  if (devPerformanceData) devPerformanceData.textContent = [
+    `FPS                  ${displayedFps || '--'}`,
+    `Ping                 ${networkPingMs === null ? 'not exposed' : `${networkPingMs} ms`}`,
+    `Render               ${lastRenderDurationMs.toFixed(2)} ms`,
+    `Simulation           ${displayedSimHz || '--'} Hz`,
+    `Frame                ${state.frame ?? 0} · Round ${state.round ?? 0} · ${state.phase}`,
+    `Indexed entities     ${entityComponentIndex.size}`,
+    `Frame samples        ${devFrameTimes.length} · ≥50 ms ${longFrameCount}`,
+    `JS heap              ${memory?.usedJSHeapSize ? `${(memory.usedJSHeapSize / 1048576).toFixed(1)} MB / ${(memory.jsHeapSizeLimit / 1048576).toFixed(0)} MB` : 'browser API unavailable'}`,
+    `Physics bodies       ${state.physicsDiagnostics?.bodyCount ?? 'n/a'} (Rapier 2D)`,
+    `Network bytes        not exposed by SDK; no estimate shown`,
+  ].join('\n');
+  const event = state.dynamicEvent;
+  if (devWorldData) devWorldData.textContent = [
+    `Map fingerprint      ${hashWorld(state)}`,
+    `World                ${WORLD_W} × ${WORLD_H}`,
+    `POIs / biomes        ${(state.pois ?? []).length} / ${(state.biomes ?? []).length}`,
+    `Obstacles / roads    ${(state.obstacles ?? []).length} / ${(state.roads ?? []).length}`,
+    `Players / bots       ${Object.keys(state.players ?? {}).length} / ${Object.values(state.players ?? {}).filter((p) => p.isBot).length}`,
+    `NPCs / vehicles      ${(state.npcs ?? []).length} / ${(state.vehicles ?? []).length}`,
+    `Event director       ${event ? `${event.kind} · ${event.phase} · ends frame ${event.endFrame}` : `idle · next event frame ${state.nextDynamicEventFrame ?? 'n/a'}`}`,
+    `Weather               ${event && ['rain','snowfall','sandstorm','fog','lightning_storm'].includes(event.kind) ? event.kind : 'clear / no active weather'}`,
+    `Local position       ${local ? `${Math.round(local.x)}, ${Math.round(local.y)}` : 'not available'}`,
+    `ECS-style components ${Object.entries(categories).map(([k,v]) => `${k}:${v}`).join(' · ') || 'index empty'}`,
+    '', 'Map generator and event director run in the authoritative modd.io simulation.',
+  ].join('\n');
+  if (devPerformanceGraph) {
+    const graph = devPerformanceGraph.getContext('2d');
+    if (graph) {
+      const w = devPerformanceGraph.width, h = devPerformanceGraph.height;
+      graph.clearRect(0, 0, w, h); graph.fillStyle = '#0b1710'; graph.fillRect(0, 0, w, h);
+      graph.strokeStyle = 'rgba(255,255,255,.12)'; graph.beginPath(); graph.moveTo(0, h - 30); graph.lineTo(w, h - 30); graph.stroke();
+      graph.strokeStyle = '#f3c943'; graph.lineWidth = 2; graph.beginPath();
+      devFrameTimes.forEach((ms, i) => { const x = devFrameTimes.length <= 1 ? 0 : i * (w - 8) / (devFrameTimes.length - 1) + 4; const y = h - 5 - Math.min(h - 10, ms / 50 * (h - 10)); if (i === 0) graph.moveTo(x, y); else graph.lineTo(x, y); }); graph.stroke();
+      graph.fillStyle = '#dff3da'; graph.font = '10px monospace'; graph.fillText('FRAME TIME · ms (0–50+)', 8, 13);
+    }
+  }
+}
+
 type RegionInfo = { id: string; name: string };
 type RoomInfo = { name: string; label?: string; players: number; maxPlayers: number; full: boolean; region: string | null; versionLabel?: string };
 let currentGame: Awaited<ReturnType<typeof playInWorker>> | null = null;
@@ -3497,6 +3658,8 @@ function renderAnimationFrame(): void {
       const renderStartedAt = performance.now();
       draw(renderState, game.player);
       lastRenderDurationMs = performance.now() - renderStartedAt;
+      devFrameTimes.push(lastRenderDurationMs);
+      if (devFrameTimes.length > 90) devFrameTimes.shift();
     }
   }
   requestAnimationFrame(renderAnimationFrame);
@@ -3519,6 +3682,8 @@ async function startGame(): Promise<void> {
     syncSpectatorControls(merged, currentGame!.player);
     updateCareerProgress(merged, currentGame!.player);
     updateSimulationTelemetry(merged);
+    devSuiteLastFrame = merged.frame ?? devSuiteLastFrame + 1;
+    refreshDevSuite();
     captureRenderCorrections(merged);
     refreshSceneSpatialIndexes(merged);
     updateGameAudio(merged, currentGame!.player);
@@ -3530,6 +3695,20 @@ if (quickPlayButton) quickPlayButton.addEventListener('click', () => { void conn
 if (returnMatchButton) returnMatchButton.addEventListener('click', () => setMenuVisibility(false));
 if (refreshServersButton) refreshServersButton.addEventListener('click', () => { void refreshServerList(); });
 if (menuToggleButton) menuToggleButton.addEventListener('click', () => { void showServerMenu(false); });
+devSuiteToggle?.addEventListener('click', toggleDevSuite);
+devSuiteClose?.addEventListener('click', () => setDevSuiteOpen(false));
+for (const tab of devTabs) tab.addEventListener('click', () => setDevSuiteTab(tab.dataset.devTab || 'performance'));
+devLoadPois?.addEventListener('click', loadPoiDraft);
+devSavePois?.addEventListener('click', () => { void savePoiDraft(); });
+devDownloadPois?.addEventListener('click', () => {
+  try { exportJsonFile('fortmodd-map-draft.json', { version: 1, world: { width: WORLD_W, height: WORLD_H }, pois: parsePoiDraft() }); if (devEditorStatus) devEditorStatus.textContent = 'Downloaded validated map draft JSON.'; }
+  catch (error) { if (devEditorStatus) devEditorStatus.textContent = error instanceof Error ? error.message : 'Invalid JSON.'; }
+});
+devExportWorld?.addEventListener('click', () => {
+  if (!latestGameState) return;
+  const state = latestGameState;
+  exportJsonFile('fortmodd-world-summary.json', { version: 1, world: { width: WORLD_W, height: WORLD_H }, fingerprint: hashWorld(state), frame: state.frame, round: state.round, phase: state.phase, counts: { players: Object.keys(state.players ?? {}).length, pois: (state.pois ?? []).length, biomes: (state.biomes ?? []).length, obstacles: (state.obstacles ?? []).length, vehicles: (state.vehicles ?? []).length, npcs: (state.npcs ?? []).length }, dynamicEvent: state.dynamicEvent, nextDynamicEventFrame: state.nextDynamicEventFrame });
+});
 installAudioSettingsControls();
 updateAudioPoolVolumes();
 spectatorPrevButton?.addEventListener('click', () => cycleSpectatorTarget(-1));

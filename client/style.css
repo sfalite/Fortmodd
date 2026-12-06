@@ -116,3 +116,20 @@ button:disabled { cursor: not-allowed; opacity: .45; }
   .spectator-controls span { min-width: 66px; max-width: 105px; font-size: 8px; }
   .spectator-button { padding: 7px 6px; font-size: 8px; }
 }
+
+
+/* Fortmodd v51 developer suite: diagnostics for the owner, separate from the game HUD. */
+.dev-suite-toggle { position: fixed; z-index: 25; top: 54px; right: 12px; padding: 9px 12px; border: 1px solid rgba(243,201,67,.55); border-radius: 9px; color: #f6e7a1; background: rgba(12,25,18,.88); font: 900 10px system-ui; cursor: pointer; }
+.dev-suite-toggle:hover { filter: brightness(1.15); }
+.dev-suite-overlay { z-index: 50; background: rgba(3,10,7,.84); }
+.dev-suite-panel { width: min(900px, 100%); max-height: 94dvh; overflow-y: auto; gap: 12px; }
+.dev-suite-panel .menu-heading { align-items: center; }
+.dev-suite-tabs { display: flex; flex-wrap: wrap; gap: 7px; border-bottom: 1px solid rgba(255,255,255,.13); padding-bottom: 9px; }
+.dev-suite-tab { padding: 9px 12px; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; color: #eaf4e5; background: rgba(255,255,255,.06); font: 900 10px system-ui; cursor: pointer; }
+.dev-suite-tab[aria-selected="true"] { color: #20301b; background: #f0c94e; border-color: #f0c94e; }
+.dev-suite-panel-section h2 { margin: 3px 0 10px; color: #f3d15a; font-size: 12px; letter-spacing: .13em; }
+.dev-suite-pre { margin: 0; min-height: 150px; max-height: 32dvh; overflow: auto; padding: 13px; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; background: rgba(0,0,0,.22); color: #dff3da; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; user-select: text; }
+#dev-performance-graph { display: block; width: 100%; height: 90px; margin-top: 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; background: rgba(0,0,0,.2); }
+.dev-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.dev-suite-editor { width: 100%; min-height: 260px; resize: vertical; padding: 12px; border: 1px solid rgba(255,255,255,.18); border-radius: 10px; background: rgba(0,0,0,.3); color: #e9f4e4; font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; user-select: text; }
+@media (max-width: 600px) { .dev-suite-toggle { top: 86px; right: 8px; padding: 8px; } .dev-suite-panel { padding: 13px; } .dev-suite-tabs { gap: 5px; } .dev-suite-tab { flex: 1; padding: 9px 4px; } .dev-editor-actions button { flex: 1; } }
