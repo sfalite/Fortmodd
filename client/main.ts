@@ -9,8 +9,8 @@ const BUILD_SIZE = 48;
 const WALL_WOOD_COST = 10;
 const WALL_MAX_HP = 150;
 const MAX_BUILD_DISTANCE = 120; // short building reach: 71% less than the previous 420 units
-const CAMERA_ZOOM_DESKTOP = 1.20; // zoom in: show less map and keep the player larger on screen
-const CAMERA_ZOOM_MOBILE = 1.05; // closer framing on narrow screens too
+const CAMERA_ZOOM_DESKTOP = 1.45; // closer framing around players and bots
+const CAMERA_ZOOM_MOBILE = 1.28; // stronger close-up on narrow screens too
 function cameraZoomForWidth(width: number): number { return width < 520 ? CAMERA_ZOOM_MOBILE : CAMERA_ZOOM_DESKTOP; }
 const MATCH_COUNTDOWN_FRAMES = 200; // 10 seconds at 20 ticks per second
 const VICTORY_FRAMES = 200; // winner scoreboard remains for ten seconds
@@ -79,6 +79,7 @@ let pendingBuildConfirmReleaseFrames = 0;
 let pendingBuildCursor: { x: number; y: number } | null = null;
 let buildModeActive = false;
 let debugOverlayEnabled = false;
+let fullMapOpen = false;
 let lastRenderDurationMs = 0;
 let lastSimFrameSeen = -1;
 let simRateSampleStartedAt = performance.now();
@@ -105,6 +106,13 @@ function queueSlotSelection(slot: number): void {
 
 window.addEventListener('keydown', (event: KeyboardEvent) => {
   if (event.key === 'F3') { debugOverlayEnabled = !debugOverlayEnabled; event.preventDefault(); }
+  if (!event.repeat && event.key.toLowerCase() === 'm') {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || !target.closest('input, textarea, select, [contenteditable="true"]')) {
+      fullMapOpen = !fullMapOpen;
+      event.preventDefault();
+    }
+  }
   if (event.key.toLowerCase() === 'e') {
     pickupKeyHeld = true;
     if (!event.repeat) {
@@ -240,7 +248,7 @@ function getInput() {
     aim: aimToU16(),
     cursor: [Math.max(0, Math.min(65535, Math.round(cursorWorldX / WORLD_W * 65535))), Math.max(0, Math.min(65535, Math.round(cursorWorldY / WORLD_H * 65535)))] as [number, number],
     buttons: {
-      fire: keys.mouse.down && !buildModeActive,
+      fire: keys.mouse.down && !buildModeActive && !fullMapOpen,
       build: buildModeActive,
       buildConfirm: buildConfirmPulse,
       pickup: !forcePickupRelease && (pickupKeyHeld || keys.pressed('e') || pickupPulse),
@@ -1365,12 +1373,10 @@ function updateSimulationTelemetry(state: GameState): void {
 }
 
 function drawTelemetry(c: CanvasRenderingContext2D, width: number): void {
-  const mw = width < 520 ? 128 : 174;
-  const mh = mw * WORLD_H / WORLD_W;
-  const x = width - mw - 23;
-  // This panel sits directly below the minimap and its legend.
-  const y = 18 - 5 + mh + 116 + 6;
-  const panelW = mw + 10;
+  const panelW = Math.min(width - 24, 174);
+  const x = width - panelW - 12;
+  // The minimap was removed; keep FPS and ping just below the top-right controls.
+  const y = width < 520 ? 91 : 60;
   const panelH = 36;
   c.save();
   c.fillStyle = 'rgba(12,27,19,.92)';
@@ -1583,11 +1589,11 @@ function traceLandShape(c: CanvasRenderingContext2D): void {
   c.closePath();
 }
 
-function biomePalette(kind: BiomeKind): { ground: string; detail: string; minimap: string } {
-  if (kind === 'desert') return { ground: 'rgba(220,188,111,.82)', detail: 'rgba(156,117,56,.18)', minimap: '#d2b66e' };
-  if (kind === 'snow') return { ground: 'rgba(220,235,242,.88)', detail: 'rgba(129,169,186,.18)', minimap: '#dcecf3' };
-  if (kind === 'forest') return { ground: 'rgba(44,111,59,.58)', detail: 'rgba(22,68,39,.20)', minimap: '#34764a' };
-  return { ground: 'rgba(110,153,106,.70)', detail: 'rgba(36,100,88,.20)', minimap: '#789e79' };
+function biomePalette(kind: BiomeKind): { ground: string; detail: string; map: string } {
+  if (kind === 'desert') return { ground: 'rgba(220,188,111,.82)', detail: 'rgba(156,117,56,.18)', map: '#d2b66e' };
+  if (kind === 'snow') return { ground: 'rgba(220,235,242,.88)', detail: 'rgba(129,169,186,.18)', map: '#dcecf3' };
+  if (kind === 'forest') return { ground: 'rgba(44,111,59,.58)', detail: 'rgba(22,68,39,.20)', map: '#34764a' };
+  return { ground: 'rgba(110,153,106,.70)', detail: 'rgba(36,100,88,.20)', map: '#789e79' };
 }
 
 function buildingWallRects(building: Obstacle): Rect[] {
@@ -2234,6 +2240,8 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
     c.restore();
     return;
   }
+  // Visual-only scale: player/bot collision radii and simulation positions do not change.
+  c.save(); c.translate(player.x, player.y); c.scale(1.25, 1.25); c.translate(-player.x, -player.y);
   c.fillStyle = 'rgba(26,51,30,.28)'; c.beginPath(); c.ellipse(player.x + 1, player.y + 7, 14, 8, 0, 0, Math.PI * 2); c.fill();
   if (player.parachuting) {
     c.save(); c.translate(player.x, player.y - 27);
@@ -2271,6 +2279,7 @@ function drawPlayer(c: CanvasRenderingContext2D, player: Player, localId: string
   c.fillStyle = player.id === localId ? '#fff5bd' : '#f3f6ec'; c.fillText(player.name || 'Player', player.x, player.y - 20);
   c.fillStyle = 'rgba(20,30,22,.75)'; c.fillRect(player.x - 15, player.y - 17, 30, 3);
   c.fillStyle = '#74e26c'; c.fillRect(player.x - 15, player.y - 17, 30 * Math.max(0, player.health) / 100, 3);
+  c.restore();
 }
 
 function drawPlane(c: CanvasRenderingContext2D, plane: GameState['plane']): void {
@@ -2669,10 +2678,8 @@ function drawKillFeed(c: CanvasRenderingContext2D, width: number, now: number): 
   const requestedWidth = width < 380 ? 140 : width < 520 ? 190 : 286;
   const cardW = Math.min(requestedWidth, width - 20);
   const x = width - cardW - 12;
-  const miniMapWidth = width < 520 ? 128 : 174;
-  const miniMapHeight = miniMapWidth * WORLD_H / WORLD_W;
-  // Keep the feed below both the minimap and its FPS/ping panel.
-  const y = 18 - 5 + miniMapHeight + 116 + 6 + 36 + 10;
+  // Keep the feed below FPS/ping; there is no minimap occupying the right corner now.
+  const y = (width < 520 ? 91 : 60) + 46;
   c.save();
   visible.forEach((entry, index) => {
     const age = now - entry.createdAt;
@@ -2729,7 +2736,7 @@ function cycleSpectatorTarget(direction: number): void {
   syncSpectatorControls(state, localId);
 }
 
-const minimapLegend = [
+const mapLegend = [
   { kind: 'chest', label: 'Chest', color: '#ffe16b' },
   { kind: 'elite', label: 'Elite cache', color: '#d49cff' },
   { kind: 'building', label: 'Buildings', color: '#d68d55' },
@@ -2746,19 +2753,23 @@ const minimapLegend = [
   { kind: 'snow', label: 'Snow', color: '#dcecf3' },
   { kind: 'forest', label: 'Forest', color: '#34764a' },
   { kind: 'wetlands', label: 'Wetlands', color: '#789e79' },
+  { kind: 'players', label: 'Players / bots', color: '#fff6b2' },
+  { kind: 'vehicles', label: 'Vehicles', color: '#f4f1ce' },
+  { kind: 'poi', label: 'Locations', color: '#f3d15a' },
+  { kind: 'storm', label: 'Safe-zone edge', color: '#74c1ff' },
 ] as const;
 
-type MinimapBaseCache = { key: string; canvas: HTMLCanvasElement };
-let minimapBaseCache: MinimapBaseCache | null = null;
-function getMinimapBase(state: GameState, mw: number, mh: number): HTMLCanvasElement {
+type MapBaseCache = { key: string; canvas: HTMLCanvasElement };
+let mapBaseCache: MapBaseCache | null = null;
+function getFullMapBase(state: GameState, mw: number, mh: number): HTMLCanvasElement {
   const obstacles = state.obstacles ?? [];
   const chests = state.chests ?? [];
   const firstObstacle = obstacles[0]?.id ?? '';
   const lastObstacle = obstacles[obstacles.length - 1]?.id ?? '';
   const firstChest = chests[0]?.id ?? '';
   const lastChest = chests[chests.length - 1]?.id ?? '';
-  const key = `${state.round}:${mw}:${mh}:${obstacles.length}:${firstObstacle}:${lastObstacle}:${chests.length}:${firstChest}:${lastChest}:${state.biomes?.length ?? 0}`;
-  if (minimapBaseCache?.key === key) return minimapBaseCache.canvas;
+  const key = `${state.round}:${mw}:${mh}:${obstacles.length}:${firstObstacle}:${lastObstacle}:${chests.length}:${firstChest}:${lastChest}:${state.biomes?.length ?? 0}:${state.roads?.length ?? 0}`;
+  if (mapBaseCache?.key === key) return mapBaseCache.canvas;
 
   const canvas = document.createElement('canvas');
   canvas.width = mw; canvas.height = mh;
@@ -2769,12 +2780,28 @@ function getMinimapBase(state: GameState, mw: number, mh: number): HTMLCanvasEle
   const landY = LAND_MARGIN / WORLD_H * mh;
   const landW = (WORLD_W - 2 * LAND_MARGIN) / WORLD_W * mw;
   const landH = (WORLD_H - 2 * LAND_MARGIN) / WORLD_H * mh;
-  m.fillStyle = '#70b957'; m.fillRect(landX, landY, landW, landH);
+  // Use the game's real coastline on the tactical map, not a generic rectangle.
+  m.save(); m.scale(mw / WORLD_W, mh / WORLD_H); traceLandShape(m);
+  m.fillStyle = '#70b957'; m.fill(); m.strokeStyle = 'rgba(238,250,229,.86)'; m.lineWidth = 11; m.stroke(); m.restore();
   m.save(); m.beginPath(); m.rect(landX, landY, landW, landH); m.clip();
   for (const biome of state.biomes ?? []) {
     m.save(); m.translate(biome.x / WORLD_W * mw, biome.y / WORLD_H * mh); m.rotate(biome.rotation);
-    m.fillStyle = biomePalette(biome.kind).minimap; m.beginPath();
+    m.fillStyle = biomePalette(biome.kind).map; m.beginPath();
     m.ellipse(0, 0, biome.rx / WORLD_W * mw, biome.ry / WORLD_H * mh, 0, 0, Math.PI * 2); m.fill(); m.restore();
+  }
+  m.restore();
+
+  // Roads are part of the static map layer and are rasterized once into the cached map.
+  m.save(); m.beginPath(); m.rect(landX, landY, landW, landH); m.clip();
+  for (const road of state.roads ?? []) {
+    const x1 = road.x1 / WORLD_W * mw; const y1 = road.y1 / WORLD_H * mh;
+    const x2 = road.x2 / WORLD_W * mw; const y2 = road.y2 / WORLD_H * mh;
+    const roadWidth = Math.max(1.6, (road.width / WORLD_W) * mw);
+    m.lineCap = 'round'; m.lineJoin = 'round';
+    m.strokeStyle = 'rgba(77,77,57,.82)'; m.lineWidth = roadWidth;
+    m.beginPath(); m.moveTo(x1, y1); m.lineTo(x2, y2); m.stroke();
+    m.strokeStyle = 'rgba(202,190,147,.62)'; m.lineWidth = Math.max(.7, roadWidth * .54);
+    m.beginPath(); m.moveTo(x1, y1); m.lineTo(x2, y2); m.stroke();
   }
   m.restore();
 
@@ -2817,90 +2844,143 @@ function getMinimapBase(state: GameState, mw: number, mh: number): HTMLCanvasEle
     m.fillStyle = chest.kind === 'elite' ? '#d49cff' : chest.kind === 'supply' ? '#ffe16b' : '#ffe16b'; m.fillRect(mx - 1.55, my - 1.55, 3.1, 3.1);
     m.strokeStyle = 'rgba(63,45,14,.9)'; m.lineWidth = .45; m.strokeRect(mx - 1.55, my - 1.55, 3.1, 3.1);
   }
-  minimapBaseCache = { key, canvas };
+  mapBaseCache = { key, canvas };
   return canvas;
 }
 
-function drawMinimap(c: CanvasRenderingContext2D, state: GameState, localId: string, width: number): void {
-  const mw = width < 520 ? 128 : 174;
-  const mh = mw * WORLD_H / WORLD_W;
-  const x = width - mw - 18;
-  const y = 18;
-  const mapBottom = y + mh;
-  c.save();
-  c.fillStyle = 'rgba(15,31,22,.92)'; roundRect(c, x - 5, y - 5, mw + 10, mh + 116, 9); c.fill();
-  c.drawImage(getMinimapBase(state, mw, mh), x, y, mw, mh);
+function drawFullMap(c: CanvasRenderingContext2D, state: GameState, localId: string, width: number, height: number): void {
+  const columns = width < 600 ? 2 : width < 980 ? 3 : 4;
+  const legendRows = Math.ceil(mapLegend.length / columns);
+  const legendRowHeight = width < 520 ? 14 : 17;
+  const legendHeight = 28 + legendRows * legendRowHeight + 8;
+  const titleHeight = 42;
+  const verticalGutters = 56;
+  const availableMapHeight = Math.max(150, height - titleHeight - legendHeight - verticalGutters);
+  const mapW = Math.max(180, Math.min(width - 34, availableMapHeight * WORLD_W / WORLD_H));
+  const mapH = mapW * WORLD_H / WORLD_W;
+  const panelW = mapW + 24;
+  const panelH = titleHeight + mapH + legendHeight + 16;
+  const x = Math.max(5, (width - panelW) / 2);
+  const y = Math.max(5, (height - panelH) / 2);
+  const mapX = x + 12;
+  const mapY = y + titleHeight;
+  const legendTop = mapY + mapH + 10;
 
+  c.save();
+  c.fillStyle = 'rgba(3,10,14,.86)'; c.fillRect(0, 0, width, height);
+  c.fillStyle = 'rgba(11,25,18,.98)'; roundRect(c, x, y, panelW, panelH, 12); c.fill();
+  c.strokeStyle = 'rgba(128,207,171,.72)'; c.lineWidth = 1.5; roundRect(c, x, y, panelW, panelH, 12); c.stroke();
+
+  c.fillStyle = '#f3d15a'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.font = '900 14px system-ui';
+  c.fillText('FORTMODD  •  TACTICAL MAP', x + 14, y + 17);
+  c.fillStyle = '#d9e8d5'; c.textAlign = 'right'; c.font = '800 9px system-ui';
+  c.fillText('M  CLOSE  •  LIVE POSITIONS', x + panelW - 14, y + 17);
+
+  const base = getFullMapBase(state, Math.ceil(mapW), Math.ceil(mapH));
+  c.drawImage(base, mapX, mapY, mapW, mapH);
+  c.save();
+  c.beginPath(); c.rect(mapX, mapY, mapW, mapH); c.clip();
+
+  // Subtle coordinate grid makes it easier to communicate map locations.
+  c.strokeStyle = 'rgba(235,245,226,.19)'; c.lineWidth = 0.8;
+  for (let col = 0; col <= 6; col += 1) {
+    const gx = mapX + mapW * col / 6;
+    c.beginPath(); c.moveTo(gx, mapY); c.lineTo(gx, mapY + mapH); c.stroke();
+    if (col < 6) { c.fillStyle = 'rgba(5,16,11,.74)'; c.fillRect(gx + 2, mapY + 2, 13, 13); c.fillStyle = '#edf5e6'; c.textAlign = 'left'; c.textBaseline = 'top'; c.font = '800 8px system-ui'; c.fillText(String.fromCharCode(65 + col), gx + 4, mapY + 3); }
+  }
+  for (let row = 0; row <= 5; row += 1) {
+    const gy = mapY + mapH * row / 5;
+    c.beginPath(); c.moveTo(mapX, gy); c.lineTo(mapX + mapW, gy); c.stroke();
+    if (row < 5) { c.fillStyle = 'rgba(5,16,11,.74)'; c.fillRect(mapX + 2, gy + 2, 13, 13); c.fillStyle = '#edf5e6'; c.textAlign = 'left'; c.textBaseline = 'top'; c.font = '800 8px system-ui'; c.fillText(String(row + 1), mapX + 5, gy + 3); }
+  }
+
+  // POIs get readable labels on the full map.
   for (const poi of state.pois ?? []) {
-    const mx = x + poi.x / WORLD_W * mw; const my = y + poi.y / WORLD_H * mh;
-    c.fillStyle = poiColors[poi.kind] ?? '#f3d15a'; c.beginPath(); c.arc(mx, my, 2.1, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = 'rgba(6,17,11,.85)'; c.lineWidth = .7; c.stroke();
+    const px = mapX + poi.x / WORLD_W * mapW; const py = mapY + poi.y / WORLD_H * mapH;
+    c.fillStyle = poiColors[poi.kind] ?? '#f3d15a'; c.beginPath(); c.arc(px, py, 4.1, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(5,15,9,.95)'; c.lineWidth = 1.3; c.stroke();
+    if (mapW > 520) {
+      const label = poi.name.toUpperCase();
+      c.font = '800 8px system-ui'; c.textAlign = 'left'; c.textBaseline = 'middle';
+      const labelWidth = Math.min(126, label.length * 5.2 + 8);
+      c.fillStyle = 'rgba(5,15,9,.82)'; roundRect(c, px + 6, py - 7, labelWidth, 14, 3); c.fill();
+      c.fillStyle = '#f5f4df'; c.fillText(label, px + 10, py, labelWidth - 7);
+    }
+  }
+
+  // Live loot markers are intentionally compact so the tactical map stays readable.
+  const lootItems = state.loot ?? [];
+  const lootStride = lootItems.length > 320 ? Math.ceil(lootItems.length / 320) : 1;
+  for (let index = 0; index < lootItems.length; index += lootStride) {
+    const item = lootItems[index];
+    const lx = mapX + item.x / WORLD_W * mapW; const ly = mapY + item.y / WORLD_H * mapH;
+    c.fillStyle = lootColors[item.type] ?? '#fff0a3';
+    const radius = item.rarity === 'legendary' ? 3.6 : item.rarity === 'epic' ? 3 : 2.1;
+    c.beginPath(); c.arc(lx, ly, radius, 0, Math.PI * 2); c.fill();
   }
   for (const vehicle of state.vehicles ?? []) {
-    const mx = x + vehicle.x / WORLD_W * mw; const my = y + vehicle.y / WORLD_H * mh;
-    c.fillStyle = vehicle.kind === 'boat' ? '#65d9ee' : '#efedcd'; c.fillRect(mx - 1.3, my - 1.3, 2.6, 2.6);
+    const vx = mapX + vehicle.x / WORLD_W * mapW; const vy = mapY + vehicle.y / WORLD_H * mapH;
+    c.fillStyle = vehicle.kind === 'boat' ? '#65d9ee' : '#f4f1ce';
+    c.beginPath(); c.arc(vx, vy, 4.2, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(11,25,18,.95)'; c.lineWidth = 1.3; c.stroke();
   }
   for (const npc of state.npcs ?? []) {
-    const mx = x + npc.x / WORLD_W * mw; const my = y + npc.y / WORLD_H * mh;
-    c.fillStyle = npc.kind === 'guard' ? '#db9d59' : npc.kind === 'merchant' ? '#52d0a0' : '#a4c4db'; c.fillRect(mx - 1, my - 1, 2, 2);
+    const nx = mapX + npc.x / WORLD_W * mapW; const ny = mapY + npc.y / WORLD_H * mapH;
+    c.fillStyle = npc.kind === 'guard' ? '#db9d59' : npc.kind === 'merchant' ? '#52d0a0' : '#a4c4db';
+    c.fillRect(nx - 2.1, ny - 2.1, 4.2, 4.2);
   }
-
-  for (const item of state.loot ?? []) {
-    const mx = x + (item.x / WORLD_W) * mw;
-    const my = y + (item.y / WORLD_H) * mh;
-    c.fillStyle = lootColors[item.type] ?? '#fff0a3';
-    c.beginPath(); c.arc(mx, my, 1.35, 0, Math.PI * 2); c.fill();
+  for (const wall of state.walls ?? []) {
+    const wx = mapX + wall.x / WORLD_W * mapW; const wy = mapY + wall.y / WORLD_H * mapH;
+    const ww = wall.w / WORLD_W * mapW; const wh = wall.h / WORLD_H * mapH;
+    c.fillStyle = 'rgba(197,163,111,.95)'; c.fillRect(wx, wy, Math.max(1.3, ww), Math.max(1.3, wh));
   }
-
   if (state.dynamicEvent) {
     const event = state.dynamicEvent;
     const eventProgress = event.kind === 'loot_convoy' ? Math.max(0, Math.min(1, (state.roundFrame - event.startFrame) / Math.max(1, event.endFrame - event.startFrame))) : 0;
     const eventX = event.x + ((event.endX ?? event.x) - event.x) * eventProgress;
     const eventY = event.y + ((event.endY ?? event.y) - event.y) * eventProgress;
-    const ex = x + (eventX / WORLD_W) * mw;
-    const ey = y + (eventY / WORLD_H) * mh;
+    const ex = mapX + eventX / WORLD_W * mapW; const ey = mapY + eventY / WORLD_H * mapH;
     c.strokeStyle = event.kind === 'elite_cache' ? '#d49cff' : event.kind === 'loot_surge' ? '#7dffb0' : event.kind === 'snowfall' ? '#c8edff' : event.kind === 'sandstorm' ? '#f0c47a' : '#ffdf66';
-    c.lineWidth = 1.5; c.beginPath(); c.arc(ex, ey, event.kind === 'sandstorm' || event.kind === 'snowfall' ? event.radius / WORLD_W * mw : 3.5, 0, Math.PI * 2); c.stroke();
-    c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(ex, ey, 2.2, 0, Math.PI * 2); c.fill();
+    c.lineWidth = 2.2; c.beginPath(); c.arc(ex, ey, Math.max(7, event.radius / WORLD_W * mapW), 0, Math.PI * 2); c.stroke();
+    c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(ex, ey, 4.2, 0, Math.PI * 2); c.fill();
   }
-
+  // Safe-zone boundary and the active plane are clearly visible above map detail.
+  const stormX = mapX + state.storm.x / WORLD_W * mapW; const stormY = mapY + state.storm.y / WORLD_H * mapH;
+  c.strokeStyle = 'rgba(116,193,255,.98)'; c.lineWidth = 2.6;
+  c.beginPath(); c.ellipse(stormX, stormY, state.storm.radius / WORLD_W * mapW, state.storm.radius / WORLD_H * mapH, 0, 0, Math.PI * 2); c.stroke();
+  if (state.plane?.active) {
+    const px = mapX + state.plane.x / WORLD_W * mapW; const py = mapY + state.plane.y / WORLD_H * mapH;
+    c.save(); c.translate(px, py); c.rotate(state.plane.angle);
+    c.fillStyle = '#ffda5c'; c.beginPath(); c.moveTo(8, 0); c.lineTo(-5, -4); c.lineTo(-3, 0); c.lineTo(-5, 4); c.closePath(); c.fill(); c.restore();
+  }
   for (const ping of state.pings ?? []) {
     if (ping.ownerId !== localId || ping.expiresFrame <= state.frame) continue;
-    const px = x + ping.x / WORLD_W * mw; const py = y + ping.y / WORLD_H * mh;
-    c.strokeStyle = '#ffe16a'; c.lineWidth = 1.4; c.beginPath(); c.arc(px, py, 3 + (Math.sin(state.frame * .18) + 1) * 1.4, 0, Math.PI * 2); c.stroke();
-    c.fillStyle = '#ffe16a'; c.fillRect(px - 1, py - 1, 2, 2);
+    const px = mapX + ping.x / WORLD_W * mapW; const py = mapY + ping.y / WORLD_H * mapH;
+    c.strokeStyle = '#ffe16a'; c.lineWidth = 1.8; c.beginPath(); c.arc(px, py, 5 + (Math.sin(state.frame * .18) + 1) * 1.6, 0, Math.PI * 2); c.stroke();
   }
+  for (const mapPlayer of Object.values(state.players ?? {})) {
+    if (mapPlayer.eliminated || mapPlayer.deadFrames > 0) continue;
+    const px = mapX + mapPlayer.x / WORLD_W * mapW; const py = mapY + mapPlayer.y / WORLD_H * mapH;
+    c.fillStyle = colorForPlayer(mapPlayer); c.beginPath(); c.arc(px, py, mapPlayer.id === localId ? 5.8 : 3.5, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = mapPlayer.id === localId ? '#fff6b2' : 'rgba(4,13,8,.95)'; c.lineWidth = mapPlayer.id === localId ? 2.2 : 1.1; c.stroke();
+  }
+  c.restore();
+  c.strokeStyle = 'rgba(245,247,225,.86)'; c.lineWidth = 1.4; c.strokeRect(mapX, mapY, mapW, mapH);
 
-  c.strokeStyle = 'rgba(245,247,225,.72)'; c.lineWidth = 1.5; c.strokeRect(x + LAND_MARGIN / WORLD_W * mw, y + LAND_MARGIN / WORLD_H * mh, mw * (WORLD_W - 2 * LAND_MARGIN) / WORLD_W, mh * (WORLD_H - 2 * LAND_MARGIN) / WORLD_H);
-  c.strokeStyle = 'rgba(112,190,255,.95)'; c.lineWidth = 1.4;
-  c.beginPath(); c.ellipse(x + state.storm.x / WORLD_W * mw, y + state.storm.y / WORLD_H * mh, state.storm.radius / WORLD_W * mw, state.storm.radius / WORLD_H * mh, 0, 0, Math.PI * 2); c.stroke();
-  if (state.plane?.active) {
-    const px = x + state.plane.x / WORLD_W * mw;
-    const py = y + state.plane.y / WORLD_H * mh;
-    c.fillStyle = '#ffda5c'; c.beginPath(); c.moveTo(px + 5, py); c.lineTo(px - 3, py - 3); c.lineTo(px - 3, py + 3); c.closePath(); c.fill();
-  }
-  for (const player of Object.values(state.players ?? {})) {
-    if (player.eliminated || player.deadFrames > 0) continue;
-    c.fillStyle = colorForPlayer(player);
-    c.beginPath(); c.arc(x + player.x / WORLD_W * mw, y + player.y / WORLD_H * mh, player.id === localId ? 3.5 : 2.4, 0, Math.PI * 2); c.fill();
-  }
-
-  const cols = 2;
-  c.fillStyle = '#edf5e6'; c.font = 'bold 8px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP  •  LEGEND', x + 2, mapBottom + 5);
-  const colWidth = (mw - 12) / cols;
-  const rowHeight = 10;
-  minimapLegend.forEach((entry, index) => {
-    const col = index % cols;
-    const row = Math.floor(index / cols);
-    const itemX = x + 4 + col * colWidth;
-    const itemY = mapBottom + 17 + row * rowHeight;
-    c.fillStyle = entry.color; c.fillRect(itemX, itemY + 2, 4, 4);
-    c.fillStyle = '#e7f0e2'; c.font = '7px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top';
-    c.fillText(entry.label, itemX + 7, itemY);
+  c.fillStyle = '#edf5e6'; c.font = '900 10px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top'; c.fillText('MAP + LEGEND', mapX + 1, legendTop);
+  const cols = columns;
+  const colWidth = mapW / cols;
+  const rowHeight = legendRowHeight;
+  mapLegend.forEach((entry, index) => {
+    const col = index % cols; const row = Math.floor(index / cols);
+    const itemX = mapX + col * colWidth + 2;
+    const itemY = legendTop + 15 + row * rowHeight;
+    c.fillStyle = entry.color; c.fillRect(itemX, itemY + 2, 7, 7);
+    c.fillStyle = '#e7f0e2'; c.font = width < 520 ? '7px system-ui' : '9px system-ui'; c.textAlign = 'left'; c.textBaseline = 'top';
+    c.fillText(entry.label, itemX + 11, itemY, Math.max(24, colWidth - 18));
   });
   c.restore();
 }
-
 function drawBar(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, value: number, color: string, label: string): void {
   c.fillStyle = 'rgba(12,25,18,.78)'; roundRect(c, x, y, w, h, 4); c.fill();
   c.fillStyle = color; roundRect(c, x + 2, y + 2, (w - 4) * Math.max(0, Math.min(1, value / 100)), h - 4, 3); c.fill();
@@ -3178,7 +3258,6 @@ function draw(state: GameState, playerId: string): void {
   ctx!.restore();
 
   drawWeatherOverlay(ctx!, state, camX, camY, width, height);
-  drawMinimap(ctx!, state, playerId, width);
   drawTelemetry(ctx!, width);
   drawDynamicEventHud(ctx!, state, width);
   drawKillFeed(ctx!, width, performance.now());
@@ -3237,7 +3316,7 @@ function draw(state: GameState, playerId: string): void {
     if (player && !player.eliminated) {
       ctx!.fillStyle = 'rgba(13,27,17,.73)'; roundRect(ctx!, width / 2 - 230, height - 22, 460, 16, 5); ctx!.fill();
       ctx!.fillStyle = 'rgba(244,249,233,.92)'; ctx!.font = 'bold 9px system-ui'; ctx!.textAlign = 'center'; ctx!.textBaseline = 'middle';
-      ctx!.fillText('WASD MOVE • MOUSE AIM/FIRE • E INTERACT • C PING • H HEAL • V REPAIR • F REFUEL • G DROP • Q BUILD • R RELOAD • 1–3 SLOTS • SPACE JUMP', width / 2, height - 14, Math.max(260, width - 20));
+      ctx!.fillText('WASD MOVE • MOUSE AIM/FIRE • M MAP • E INTERACT • C PING • H HEAL • V REPAIR • F REFUEL • G DROP • Q BUILD • R RELOAD • 1–3 SLOTS • SPACE JUMP', width / 2, height - 14, Math.max(260, width - 20));
     }
     if (player?.eliminated) {
       const targetName = spectateTarget?.name || 'the arena';
@@ -3268,10 +3347,11 @@ function draw(state: GameState, playerId: string): void {
     drawPhaseMessage(ctx!, width, height, `ROUND ${state.round} COMPLETE`, `${winner ? `${winner.name} won` : 'No winner'}${timeLeft > 0 ? ` • Next round in ${timeLeft}s` : ''} • Player colors change each new round`);
   }
 
-  if (canUseCrosshair) {
+  if (canUseCrosshair && !fullMapOpen) {
     drawCrosshair(ctx!, keys.mouse.x, keys.mouse.y, keys.mouse.down);
   }
-  // Submit the complete scene (map, obstacles, props, characters, vehicles, effects, minimap and HUD) to PixiJS.
+  if (fullMapOpen) drawFullMap(ctx!, state, playerId, width, height);
+  // Submit the complete scene (map, obstacles, props, characters, vehicles, effects and HUD) to PixiJS.
   pixiRenderer.render();
 }
 
@@ -3281,7 +3361,7 @@ let currentGame: Awaited<ReturnType<typeof playInWorker>> | null = null;
 let initialMenu = false;
 
 function setMenuVisibility(open: boolean): void {
-  if (open) { buildModeActive = false; pendingBuildConfirmFrames = 0; pendingBuildConfirmReleaseFrames = 0; pendingBuildCursor = null; }
+  if (open) { fullMapOpen = false; buildModeActive = false; pendingBuildConfirmFrames = 0; pendingBuildConfirmReleaseFrames = 0; pendingBuildCursor = null; }
   if (serverMenu) serverMenu.hidden = !open;
 }
 
