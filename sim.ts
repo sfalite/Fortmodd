@@ -86,7 +86,7 @@ type FallenTree = { id: string; x: number; y: number; angle: number; length: num
 type LootRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 type Loot = { id: string; x: number; y: number; type: WeaponType | 'shield' | 'big_shield' | 'medkit' | 'health_pack' | 'bandage' | 'repair_kit' | 'fuel_can' | 'wood' | 'ammo' | 'ammo_box' | 'speed_boost' | 'storm_guard' | 'coin' | 'magnet'; amount: number; rarity?: LootRarity; ammo?: number; reserve?: number; ignoredBotId?: string; ignoredUntilFrame?: number; physicsBody?: number | null };
 type Chest = { id: string; x: number; y: number; kind?: 'normal' | 'supply' | 'elite'; physicsBody?: number | null };
-type DynamicEventKind = 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog';
+type DynamicEventKind = 'supply_drop' | 'elite_cache' | 'loot_surge' | 'loot_convoy' | 'sandstorm' | 'snowfall' | 'rain' | 'fog' | 'lightning_storm';
 type DynamicEvent = { id: string; kind: DynamicEventKind; x: number; y: number; radius: number; startFrame: number; landFrame: number; endFrame: number; phase: 'incoming' | 'active'; chestId?: string; endX?: number; endY?: number; lastLootFrame?: number };
 type Bullet = { id: string; owner: string; x: number; y: number; vx: number; vy: number; damage: number; life: number; explosionRadius?: number; critical?: boolean };
 type POIKind = 'market' | 'snow_town' | 'forest_village' | 'desert_outpost' | 'harbor' | 'quarry' | 'research_site' | 'airfield';
@@ -94,7 +94,7 @@ type PointOfInterest = { id: string; name: string; kind: POIKind; x: number; y: 
 type VehicleKind = 'car' | 'truck' | 'bus' | 'boat';
 type Vehicle = { id: string; kind: VehicleKind; x: number; y: number; angle: number; hp: number; maxHp: number; fuel: number; maxFuel: number; driverId: string | null; passengers: string[]; physicsBody?: number | null; impactCooldowns?: Record<string, number>; impactSpeedPixelsPerTick?: number };
 type NPCKind = 'guard' | 'scout' | 'merchant';
-type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number; physicsBody?: number | null };
+type NPC = { id: string; name: string; kind: NPCKind; x: number; y: number; homeX: number; homeY: number; angle: number; health: number; maxHealth: number; nextMoveFrame: number; moveAngle: number; attackCooldown: number; alertUntil: number; alertTargetId?: string; alertedUntilFrame?: number; physicsBody?: number | null };
 type Explosion = { id: string; owner: string; x: number; y: number; radius: number; life: number; maxLife: number };
 type WorldPing = { id: string; ownerId: string; x: number; y: number; createdFrame: number; expiresFrame: number };
 type CareerProfileData = {
@@ -1892,6 +1892,11 @@ function updateNPCs(state: FortmoddState, ctx: any, playerIds: string[]): void {
     if (npc.health <= 0 || npc.kind === 'merchant' || (ctx.frame + index) % 3 !== 0) continue;
     let nearest: Player | undefined;
     let nearestDist = Number.POSITIVE_INFINITY;
+    const remembered = npc.alertTargetId ? state.players[npc.alertTargetId] : undefined;
+    if (remembered && (npc.alertedUntilFrame ?? 0) >= ctx.frame && !remembered.eliminated && remembered.deadFrames === 0 && !remembered.inPlane && !remembered.parachuting && !remembered.vehicleId) {
+      const d = distanceSquared(remembered.x, remembered.y, npc.x, npc.y);
+      if (d < 720 * 720) { nearest = remembered; nearestDist = d; }
+    }
     for (const id of playerIds) {
       const player = state.players[id];
       if (!player || player.eliminated || player.deadFrames > 0 || player.inPlane || player.parachuting || player.vehicleId) continue;
@@ -1899,13 +1904,14 @@ function updateNPCs(state: FortmoddState, ctx: any, playerIds: string[]): void {
       if (d < nearestDist) { nearest = player; nearestDist = d; }
     }
     let moveX = 0; let moveY = 0;
-    if (npc.kind === 'guard' && nearest && nearestDist < 240 * 240) {
+    const alerted = (npc.alertedUntilFrame ?? 0) >= ctx.frame;
+    if (npc.kind === 'guard' && nearest && nearestDist < (alerted ? 720 * 720 : 240 * 240)) {
       const dx = nearest.x - npc.x; const dy = nearest.y - npc.y; const dist = Math.max(1, Math.sqrt(nearestDist));
       npc.angle = Math.atan2(dy, dx); npc.alertUntil = ctx.frame + 90;
       if (dist > 54) { moveX = dx / dist; moveY = dy / dist; }
       if (dist < 48 && npc.attackCooldown <= 0) { damagePlayer(state, nearest, 5, undefined, npc.x, npc.y); npc.attackCooldown = 40; }
     } else {
-      if (nearest && npc.kind === 'scout' && nearestDist < 180 * 180) {
+      if (nearest && npc.kind === 'scout' && nearestDist < ((npc.alertedUntilFrame ?? 0) >= ctx.frame ? 500 * 500 : 180 * 180)) {
         const dx = npc.x - nearest.x; const dy = npc.y - nearest.y; const dist = Math.max(1, Math.sqrt(nearestDist));
         moveX = dx / dist; moveY = dy / dist; npc.angle = Math.atan2(moveY, moveX);
       } else if (state.roundFrame >= STORM_START_FRAME && distanceSquared(npc.x, npc.y, state.storm.x, state.storm.y) > state.storm.radius * state.storm.radius) {
@@ -1935,8 +1941,13 @@ function updateNPCs(state: FortmoddState, ctx: any, playerIds: string[]): void {
   }
 }
 
-function damageNPC(state: FortmoddState, npc: NPC, amount: number): void {
+function damageNPC(state: FortmoddState, npc: NPC, amount: number, attackerId?: string): void {
   if (npc.health <= 0) return;
+  if (attackerId && state.players[attackerId] && !state.players[attackerId].eliminated) {
+    npc.alertTargetId = attackerId;
+    npc.alertedUntilFrame = state.frame + 220;
+    npc.alertUntil = state.frame + 220;
+  }
   npc.health = Math.max(0, npc.health - amount);
   if (npc.health > 0) return;
   if (npc.kind === 'guard') spawnLoot(state, npc.x, npc.y, 'ammo_box', 28);
@@ -2442,21 +2453,26 @@ function startDynamicEvent(state: FortmoddState, ctx: any): void {
     lastLootFrame = state.roundFrame - 110;
   } else {
     const weatherRoll = ctx.rng();
-    if (weatherRoll < 0.38) {
+    if (weatherRoll < 0.34) {
       const desiredBiome = ctx.rng() < 0.5 ? 'desert' : 'snow';
       point = findEventPointInBiome(state, ctx, desiredBiome);
       kind = desiredBiome === 'snow' ? 'snowfall' : 'sandstorm';
       radius = 760;
       duration = 760;
-    } else if (weatherRoll < 0.70) {
+    } else if (weatherRoll < 0.58) {
       kind = 'rain';
       radius = 980;
       duration = 720;
       point = findDynamicEventPoint(state, ctx);
-    } else {
+    } else if (weatherRoll < 0.78) {
       kind = 'fog';
       radius = 720;
       duration = 640;
+      point = findDynamicEventPoint(state, ctx);
+    } else {
+      kind = 'lightning_storm';
+      radius = 880;
+      duration = 680;
       point = findDynamicEventPoint(state, ctx);
     }
   }
@@ -3053,7 +3069,7 @@ function explodeAt(state: FortmoddState, owner: string, x: number, y: number, ra
   }
   for (const npc of [...state.npcs]) {
     const distance = Math.sqrt(distanceSquared(x, y, npc.x, npc.y));
-    if (distance <= radius) damageNPC(state, npc, Math.max(1, Math.round(damage * (1 - distance / Math.max(1, radius) * 0.5))));
+    if (distance <= radius) damageNPC(state, npc, Math.max(1, Math.round(damage * (1 - distance / Math.max(1, radius) * 0.5))), owner);
   }
   for (const prop of [...state.physicsProps]) {
     const d = distanceSquared(x, y, prop.x, prop.y);
@@ -3141,7 +3157,7 @@ function updateBullet(state: FortmoddState, bullet: Bullet, playerIds?: string[]
     if (npc.health <= 0) continue;
     if (distanceSquared(bullet.x, bullet.y, npc.x, npc.y) <= 15 * 15) {
       if (bullet.explosionRadius) explodeAt(state, bullet.owner, bullet.x, bullet.y, bullet.explosionRadius, bullet.damage, playerIds);
-      else damageNPC(state, npc, bullet.damage * (bullet.critical ? 1.5 : 1));
+      else damageNPC(state, npc, bullet.damage * (bullet.critical ? 1.5 : 1), bullet.owner);
       bullet.life = 0;
       return;
     }

@@ -4,5 +4,6 @@
   "playersPerRoom": 32,
   "tickRate": 20,
   "menu": true,
-  "products": []
+  "products": [],
+  "previewWritable": ["maps"]
 }

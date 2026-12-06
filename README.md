@@ -1,6 +1,6 @@
-# Fortmodd v49 — Tactical Map and Closer Camera
+# Fortmodd v51 — Owner Developer Suite and World Systems
 
-**Current build.** Based on v48, this release enlarges player/bot visuals by 25%, zooms the camera closer, removes the always-visible minimap, and adds a large detailed tactical map toggled with M while preserving the MAP + LEGEND panel. It keeps the v48 browser-freeze optimizations, v44 parachute behavior, Yuka + PathFinding.js, PixiJS 8, `@pixi/sound`, Rapier 2D, the storm, and previous features.
+**Current build.** v51 builds on the v49 tactical-map release, removes the Modu-compatible bridge by returning to the v49 base, and adds the owner-only developer suite, map POI draft editor, ECS-style entity inspector, enhanced NPC alert memory, and a new lightning-storm event. It keeps the v48 browser-freeze optimizations, v44 parachute behavior, Yuka + PathFinding.js, PixiJS 8, `@pixi/sound`, Rapier 2D, the storm, and previous features.
 
 ## v49 — Character scale and full tactical map
 
@@ -456,3 +456,23 @@ Validation note: this patch is checked locally for source structure, JSON validi
 - Added `npm run test:engines` for cross-engine determinism validation.
 
 See `V36-VALIDATION.md` for checks and limitations.
+
+
+# v51 — Developer Suite & AI/World Tools
+
+This package is based on v49, the latest available Fortmodd archive without the Modu-compatible bridge. It intentionally does not ship Modu Engine or the v50 Modu bridge. The game continues to use modd.io's authoritative simulation, PixiJS 8, Rapier 2D, Yuka, PathFinding.js and @pixi/sound.
+
+## New in v51
+
+- **Owner-only in-game developer suite (F8):** appears only when the local player's displayed name is `free2win` (case-insensitive). Includes live performance readings, a rolling render-time graph, a world/event inspector, and world-summary export.
+- **Map editor:** edits a validated JSON draft of POIs, supports download, and can save `maps/fortmodd-map-draft.json` through the modd.io project API in an authorized editor preview. Saving creates a draft file; it does not publish or change the current authoritative match. `moddio.json` enables `maps/` for preview writes.
+- **ECS-style entity index:** a small read model for inspecting entity categories and positions without adding a second physics/simulation runtime.
+- **AI memory:** guards and scouts remember the player who damaged them for a limited time and can react at a longer range.
+- **Atmospheric effects:** richer rain density and more wind-driven snowfall streaks, while preserving the existing PixiJS-backed weather effects.
+- **World/event tools:** fingerprint and export of the generated world plus current dynamic-event state. Existing procedural generation and the dynamic event director remain authoritative in `sim.ts`; a new lightning-storm weather event adds periodic flashes and storm-area visuals.
+
+## Access and limitations
+
+The map editor UI is gated by the local player name `free2win`. The modd.io `project.saveFile` API independently checks whether the room is an authorized editor preview; a matching displayed name alone does not grant server-side project permissions. The editor works with point-of-interest JSON, not arbitrary live obstacle mutation.
+
+This uses an in-project ECS-style index rather than installing the external bitECS package: installing/verifying the additional dependency timed out in the build environment, and an unverified package was not added. Replay remains intentionally excluded.
