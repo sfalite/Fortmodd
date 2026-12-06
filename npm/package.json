@@ -1,6 +1,6 @@
 {
   "name": "fortmodd-sim-dependencies",
-  "version": "0.49.0",
+  "version": "0.51.0",
   "private": true,
   "type": "module",
   "dependencies": {
@@ -10,5 +10,5 @@
     "pixi.js": "8.23.0",
     "yuka": "0.7.8"
   },
-  "description": "Fortmodd v49: larger player visuals, closer camera, and a detailed full tactical map opened with M."
+  "description": "Fortmodd v51: PixiJS/Rapier runtime with owner-only map editor and performance/world diagnostics."
 }
