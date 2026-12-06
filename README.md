@@ -1,6 +1,18 @@
-# Fortmodd v48 — Browser Freeze Reduction
+# Fortmodd v49 — Tactical Map and Closer Camera
 
-**Current build.** Based on the latest available v47 package, this release reduces repeated PixiJS scene-graph churn and temporary allocations in rendering, state callbacks, scene indexes, and the deterministic physics/bot hot paths. It preserves the current gameplay, high-resolution renderer, v44 parachute behavior, Yuka + PathFinding.js, PixiJS 8, `@pixi/sound`, Rapier 2D, the storm, and previous features.
+**Current build.** Based on v48, this release enlarges player/bot visuals by 25%, zooms the camera closer, removes the always-visible minimap, and adds a large detailed tactical map toggled with M while preserving the MAP + LEGEND panel. It keeps the v48 browser-freeze optimizations, v44 parachute behavior, Yuka + PathFinding.js, PixiJS 8, `@pixi/sound`, Rapier 2D, the storm, and previous features.
+
+## v49 — Character scale and full tactical map
+
+- Player and bot visuals are 25% larger; simulation collision sizes and physics are unchanged.
+- Camera zoom is 1.45 on desktop and 1.28 on narrow screens. Mouse aiming/build-coordinate conversion uses the same zoom helper.
+- The minimap is no longer drawn in the HUD. Press M to open or close a large centered tactical map with coastline, terrain/biomes, roads, obstacles, chests, POI labels, coordinate grid, loot, vehicles, NPCs, walls, dynamic events, storm, plane, pings, and live player/bot markers. The MAP + LEGEND section is preserved and extended with keys for live markers.
+- FPS/ping and kill feed are repositioned after removal of the minimap. Firing input is disabled while the full map is open.
+- The full map is a client-side overlay only; gameplay simulation and multiplayer state are not changed.
+- Validation limits: source and JSON checks and ZIP integrity are checked locally; the official modd.io test suite and live browser/multiplayer session have not been run.
+
+---
+
 
 ## v48 — Browser freeze and frame-time reduction
 
@@ -151,19 +163,19 @@ A 2D, top-down battle-royale prototype built for the modd.io SDK. It is an origi
 - Kills, deaths, and damage dealt reset at each new round, while cumulative wins are preserved and synchronized by player ID.
 - A distinct color per player for each round. Colors remain stable during that round and are reassigned when the next round begins.
 - A visible ten-second countdown, airplane drop route, steerable parachute, and ten-second winner-screen countdown before the next round. Eliminated players become spectators and stay out until the next round; when one survivor remains, a winner screen appears. After six minutes, overtime storm damage pressures the remaining players to finish the round.
-- Minimap, names, inventory slots, health bars, and touch controls supplied by the SDK.
+- Full tactical map (press **M**), names, inventory slots, health bars, and touch controls supplied by the SDK.
 
 This is still a playable foundation rather than a full Fortnite feature set: it has an arcade plane-and-parachute drop, but no full building editor or teams yet. The server menu lists **Fortmodd's rooms** across modd.io regions; it does not list servers belonging to other games on the platform.
 
 
 ## PixiJS 8 full-scene renderer (v29)
 
-- The entire game canvas now renders through the PixiJS scene graph: world/ocean/biomes/roads, POIs, obstacles/buildings, health bars, city devices, physics props, vehicles, NPCs, player avatars, loot/chests, walls, bullets/effects, weather, minimap, telemetry, F3 debug/collider guides, inventory and phase/winner overlays.
-- Existing Canvas-style drawing functions are routed through `client/pixi-renderer.ts`, a compatibility layer translating their paths, fills, strokes, transforms, text and minimap texture into pooled Pixi `Graphics`, `Text` and `Sprite` display objects. PixiJS is the actual canvas renderer (WebGL preferred, Canvas renderer fallback), not just a separate effects layer.
+- The entire game canvas now renders through the PixiJS scene graph: world/ocean/biomes/roads, POIs, obstacles/buildings, health bars, city devices, physics props, vehicles, NPCs, player avatars, loot/chests, walls, bullets/effects, weather, full tactical map overlay (opened with M), telemetry, F3 debug/collider guides, inventory and phase/winner overlays.
+- Existing Canvas-style drawing functions are routed through `client/pixi-renderer.ts`, a compatibility layer translating their paths, fills, strokes, transforms, text and cached map texture into pooled Pixi `Graphics`, `Text` and `Sprite` display objects. PixiJS is the actual canvas renderer (WebGL preferred, Canvas renderer fallback), not just a separate effects layer.
 - `client/main.ts` no longer acquires a native 2D context from the game canvas. PixiJS manages the canvas backing buffer and high-DPI resolution; game coordinates remain in CSS pixels to preserve mouse input and camera math. The HTML server menu and brand overlay remain DOM-based intentionally.
 - PixiJS 8.23.0 is pinned in `npm/package.json`; its runtime dependencies are pinned in the accompanying lockfile. No vendored `dist` folder or manually copied graphics runtime was added.
-- Known rendering tradeoffs in the Canvas compatibility adapter: radial gradients are approximated with concentric circles, line-dash offsets are not implemented, compositing modes other than ordinary drawing and additive `lighter` are best-effort, shadow blur is approximated, and minimap base artwork is rasterized to an off-screen canvas then displayed as a Pixi texture. These do not route the primary scene through the old 2D context.
-- **Validation limits:** the actual modd.io bundler/browser and live multiplayer renderer have not been run in this environment. Test `npx moddio test`, open a live room and inspect map clipping, minimap, HUD, player/vehicle/NPC layering, mobile sizing and FPS before publishing.
+- Known rendering tradeoffs in the Canvas compatibility adapter: radial gradients are approximated with concentric circles, line-dash offsets are not implemented, compositing modes other than ordinary drawing and additive `lighter` are best-effort, shadow blur is approximated, and full-map base artwork is rasterized to an off-screen canvas then displayed as a Pixi texture. These do not route the primary scene through the old 2D context.
+- **Validation limits:** the actual modd.io bundler/browser and live multiplayer renderer have not been run in this environment. Test `npx moddio test`, open a live room and inspect full-map clipping, MAP + LEGEND, HUD, player/vehicle/NPC layering, mobile sizing and FPS before publishing.
 
 ## Rapier 2D integration (v27)
 
